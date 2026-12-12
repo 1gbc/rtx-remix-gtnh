@@ -696,3 +696,11 @@ DH 雾色适配同属 E 类。检查 `GlDhFogShader.onApplyUniforms` 对 `DhApiF
 - **Porting Strategy**　B 类复用上传器、材质库、实例变换和延迟回收。E 类转换 Forge17 DH 独有的 16 字节顶点及区块位置。按 EDhApiBlockMaterial.WATER（12）区分水面，按正交矩形裁掉近景，仍由同一 Remix 场景照明。RTX 生效时跳过 DH 雾后处理，取代先前的雾色改写。
 - **Required Differences**　官方跳过宿主地形的入口无法取得 DH 合并后的面和区块坐标。仅从 DH 实际绑定的缓冲取快照，避免读取 GPU。DH 顶点布局、着色器源码和绑定顺序均有版本风险。未提交区域保留宿主颜色，升级时复核材质号和顶点格式。若上游提供 DH 网格源可删除采集桥。
 - **Tests**　DistantSceneTest 覆盖缓冲和裁剪，RenderOwnershipProbe 覆盖过渡、远景命中、深度和后绘制覆盖。实机见 BENCHMARKS.md。待独立交叉审查。
+
+### DH 可见表面校验
+
+- **Upstream Reference**　沿用前述 NVIDIA、Angelica 及 DH preview8 版本。对照 [Iris 的 DH 接口](https://shaders.properties/current/reference/mod-support/distant_horizons/) 和 sixthsurge/photon 主分支 e4b00e3c80c487dc6ee5aa9fb05ec0b216c6b3a6 的 shaders/program/dh_terrain.fsh 与 dh_water.fsh。另核对 Test 本地光影包，未将其代码或资源引入工程。
+- **Reference Files**　ComplementaryUnbound r5.9 + EuphoriaPatches 1.10.0 的 program/dh_terrain.glsl 165–167、dh_water.glsl 116/166 和 composite1.glsl 159–173。原版 r5.9 一致。两者以水平距离和抖动过渡，水面避开已有近景深度，合成时逆投影 DH 深度。Photon 按可配置的重叠范围和渐变长度抖动裁剪。Derivative Main d24.4.14 的 program/DH/Terrain.frag 与 Water.frag 采用 0.8 倍 far 起点。iterationRP Alpha 0.8.15 的 Lib/Programs/Gbuffers/DH_Terrain_FS.glsl 与 DH_Water_FS.glsl 使用 0.7 倍 far 和独立深度还原。它们的 far 不能直接替代 Remix 的远裁面。
+- **Porting Strategy**　B 类适配独立投影距离比较，E 类获取 DH 纹理。核对 LodRenderer、GlDhMetaRenderer.copyToMcTexture/getActiveDepthTextureId、RenderUtil.setDhProjectionMatrix/setClipPlanes、DhApiRenderParam.dhProjectionMatrix。参考 DH 的 fade/gl/vanilla_fade.frag 中 calcViewPosition，在 DH 清理前读取 OpenGL 实际 GL_CLIP_DEPTH_MODE。反向 Z 也可以使用负一到正一的裁剪范围，不能通过 m23 符号推断。读取 m22 和 m23 以反解观察空间距离，避免使用可能未应用 7.5 格钳制的 nearClipPlane。
+- **Required Differences**　Remix 额外的光追命中可能来自缺面后的山背。仅宿主未占用的远景允许替换，深度不符保留 DH，矩阵不可用时关闭网格提交。屏幕空间随机丢弃不能直接用于有反射和间接照明的持久网格。缓冲超过余量时记住所需面数，允许后续较小缓冲进入。仍需独立交叉审查。
+- **Tests**　RenderOwnershipProbe 同一光追命中分别模拟前景阻挡和表面一致，检查深度和后绘制颜色。自然地形对照见 BENCHMARKS.md。

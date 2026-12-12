@@ -35,7 +35,7 @@ final class DistantScene {
         final byte[] data;
         final int x,y,z;
         int maxX, maxZ;
-        int seen, quads, wet, clipX, clipZ, radius;
+        int seen, quads, wet, clipX, clipZ, radius, required;
         Mesh mesh;
 
         Tile(byte[] data, int x, int y, int z) {
@@ -102,7 +102,9 @@ final class DistantScene {
         int uploaded = 0, drawn = 0, wet = 0;
         try {
             for (Tile tile : visible) {
-                if (tile.radius != radius || ((tile.clipX != cx || tile.clipZ != cz)
+                if (tile.required > 0 && tile.clipX == cx && tile.clipZ == cz && tile.radius == radius
+                        && resident + tile.required > MAX_QUADS) continue;
+                if (tile.required > 0 || tile.radius != radius || ((tile.clipX != cx || tile.clipZ != cz)
                         && !(exterior(tile, cx, cz) && exterior(tile, tile.clipX, tile.clipZ)))) {
                     release(tile);
                     if (uploaded >= 16000 || !scene.terrain().hasUploadBudget()) continue;
@@ -168,7 +170,15 @@ final class DistantScene {
             clip(wet ? lake : land, new Piece(i,x0,x1,z0,z1), cx-tile.x, cz-tile.z, radius);
         }
         int solid = land.size(), liquid = lake.size();
-        if (resident + solid + liquid > MAX_QUADS) return;
+        // Don't repeatedly rebuild the first over-budget buffer and starve smaller
+        // tiles (notably water) later in the DH draw order.
+        tile.required = resident + solid + liquid > MAX_QUADS ? solid + liquid : 0;
+        if (tile.required != 0) {
+            tile.clipX = cx;
+            tile.clipZ = cz;
+            tile.radius = radius;
+            return;
+        }
         if (solid + liquid > 0) {
             if (ground == null) ground = material(0x44484c4f440001L, 1,1,1,0.90f);
             var surfaces = new ArrayList<MeshUploader.Source>(2);

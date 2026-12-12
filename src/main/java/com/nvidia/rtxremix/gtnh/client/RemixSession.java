@@ -476,6 +476,32 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         if (Float.isFinite(primaryTerrainTicks) && !primaryTerrainAttempted) distantScene.capture(data,x,y,z);
     }
 
+    // DH is optional. Read the actual matrix because RenderUtil may clamp the near plane
+    // independently of DhApiRenderParam.nearClipPlane.
+    private java.lang.reflect.Field dhProjection, dh22, dh23;
+    private boolean unknownDhProjection;
+
+    void distantDepth(int texture, Object param) {
+        if (unknownDhProjection || !distantTerrain || primaryTerrainAttempted || param == null || texture <= 0) return;
+        try {
+            if (dhProjection == null) {
+                dhProjection = param.getClass().getField("dhProjectionMatrix");
+                dh22 = dhProjection.getType().getField("m22");
+                dh23 = dhProjection.getType().getField("m23");
+                RemixClient.LOG.info("Using Distant Horizons depth texture {} for LOD visibility", texture);
+            }
+            Object matrix = dhProjection.get(param);
+            // Sample the live GL clip control before DH restores host state. Forge17
+            // can use a reversed projection with the default [-1,1] clip range.
+            if (matrix != null) composite.distantDepth(texture, dh22.getFloat(matrix), dh23.getFloat(matrix),
+                    org.lwjgl.opengl.GL45C.glGetInteger(org.lwjgl.opengl.GL45C.GL_CLIP_DEPTH_MODE)
+                            == org.lwjgl.opengl.GL45C.GL_ZERO_TO_ONE);
+        } catch (ReflectiveOperationException | IllegalArgumentException error) {
+            unknownDhProjection = true;
+            RemixClient.LOG.warn("Unknown DH projection, retaining raster LODs", error);
+        }
+    }
+
     void distantTerrainApplied() {
         if (Float.isFinite(primaryTerrainTicks) && !primaryTerrainAttempted) distantTerrain = true;
     }
@@ -769,7 +795,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         boolean enableWater = deferredWater || (canUseWater && !frame.sameFrame() && frame.translucentHookSeen());
         // The outer chunk ring can lack renderable neighbors. Let the LOD fill uncovered rays there.
         int lodChunks = Math.max(1, minecraft.gameSettings.renderDistanceChunks - 1);
-        if (distantTerrain && supportsAtmosphere(minecraft) && !cameraUnderwater
+        if (distantTerrain && composite.hasDistantDepth() && supportsAtmosphere(minecraft) && !cameraUnderwater
                 && distantScene.draw(camera, lodChunks, terrain)) {
             composite.distantRtx(lodChunks * 16f);
         }

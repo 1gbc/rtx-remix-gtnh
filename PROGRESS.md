@@ -258,3 +258,7 @@
 ### Distant Horizons 简化光追
 
 主世界非水下的 DH 可见网格已接入 Remix，远水复用近水波纹与折射，RTX 天空启用时跳过 DH 距离雾。近景最外侧一个区块允许 LOD 补缺。检查详见 BENCHMARKS.md 的远景光追对照。复杂地形性能、斜视接缝、远端黑点及独立交叉审查仍待跟进。
+
+### DH 深度遮挡修正
+
+对照 Complementary + Euphoria、Derivative、iterationRP 及 Photon 之后，按 DH 的实际投影与 GL 裁剪范围比较可见面，避免用更远的光追命中覆盖山坡。预算不足的缓冲等待空间释放，同时继续处理后续小缓冲。自然地形已复现旧版竖条并验证遮挡，参见 BENCHMARKS.md。尚需检查用户山地存档、移动时的边缘稳定性及树林灰带。

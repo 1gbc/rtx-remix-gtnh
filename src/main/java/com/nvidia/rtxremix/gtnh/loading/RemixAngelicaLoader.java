@@ -30,6 +30,9 @@ public final class RemixAngelicaLoader implements ILateMixinLoader {
                     && hasClass("com/seibel/distanthorizons/common/render/openGl/glObject/buffer/GLVertexBuffer.class")) {
                 mixins.add("DistantHorizonsBufferMixin");
                 mixins.add("DistantHorizonsDrawMixin");
+                if (hasClass("com/seibel/distanthorizons/common/render/openGl/GlDhMetaRenderer.class")) {
+                    mixins.add("DistantHorizonsDepthMixin");
+                }
             }
             if (hasClass("com/seibel/distanthorizons/forge17/RenderHelper.class")) mixins.add("DistantHorizonsWaterMixin");
             if (hasClass(dh + "fog/GlDhFogRenderer.class")) mixins.add("DistantHorizonsFogMixin");

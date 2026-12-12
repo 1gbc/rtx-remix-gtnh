@@ -1710,6 +1710,7 @@ final class RenderOwnershipProbe {
                     0, 0, null, false, true, null, false), "DH reduced-resolution transition");
             require(readColor(9) == RTX && readColor(11) == HOST_BACKGROUND
                     && Math.abs((readColor(10) >> 16) - 134) <= 2, "DH follows output depth at reduced resolution");
+            composite.distantDepth(rtxDepth, -(256f + 0.05f) / (256f - 0.05f), -25.6f / (256f - 0.05f), false);
             composite.distantRtx(100f);
             colors(hostColor, host);
             require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
@@ -1720,13 +1721,31 @@ final class RenderOwnershipProbe {
             depths(hostDepth, rasterDepth);
             colors(hostColor, host);
             composite.markDistantTerrain(target);
+            composite.distantDepth(rtxDepth, -(256f + 0.05f) / (256f - 0.05f), -25.6f / (256f - 0.05f), false);
             composite.distantRtx(100f);
             composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.COVERED_WITH_COLOR);
             host[12] = HOST_OVERLAY;
             colors(hostColor, host);
+            composite.distantDepth(rtxDepth, -1.0f, -0.01f, false);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    0, 0, null, false, true, null, false) && readColor(11) == HOST_BACKGROUND,
+                    "DH surface in front rejects an unrelated far ray");
+            composite.distantDepth(rtxDepth, -(256f + 0.05f) / (256f - 0.05f), -25.6f / (256f - 0.05f), false);
             require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
                     0, 0, null, false, true, null, false) && readColor(11) == RTX && readColor(12) == HOST_OVERLAY
                     && readDepth(11) == 1f, "DH far hits keep host overlays and depth");
+            // Forge17 preview8 uses a reversed projection even with default GL clip control.
+            float viewZ = 0.05f * 256f / (256f - 0.9998f * (256f - 0.05f));
+            for (boolean zeroToOne : new boolean[] {false, true}) {
+                float ndc = 7.539045f / viewZ - 0.0052059665f;
+                Arrays.fill(grazingDepth, zeroToOne ? ndc : ndc * 0.5f + 0.5f);
+                depths(lowResolutionDepth, grazingDepth);
+                colors(hostColor, host);
+                composite.distantDepth(lowResolutionDepth, 0.0052059665f, 7.539045f, zeroToOne);
+                require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                        0, 0, null, false, true, null, false) && readColor(11) == RTX,
+                        "DH reverse depth matches for clip control zeroToOne=" + zeroToOne);
+            }
             Arrays.fill(rasterDepth, 0.9998f);
             depths(hostDepth, rasterDepth);
             composite.discardTerrainPreview();

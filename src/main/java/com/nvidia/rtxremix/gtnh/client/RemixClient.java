@@ -407,6 +407,10 @@ public final class RemixClient {
         if (worldRenderDepth == 1 && wantsTerrain()) session.distantBuffer(data, x, y, z);
     }
 
+    public static void distantDepth(int texture, Object param) {
+        if (worldRenderDepth == 1 && wantsTerrain()) session.distantDepth(texture, param);
+    }
+
     public static void distantTerrainApplied() {
         if (worldRenderDepth == 1 && wantsTerrain()) session.distantTerrainApplied();
     }

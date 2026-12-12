@@ -66,6 +66,8 @@ final class TerrainComposite implements AutoCloseable {
             uniform bool preserveBackground;
             uniform vec2 distantFadeRange;
             uniform float distantRtxStart;
+            uniform sampler2D lodDepth;
+            uniform vec2 lodProjection;
             uniform bool solidLeaves;
             uniform bool tessellatorColor;
             in vec2 uv;
@@ -81,6 +83,14 @@ final class TerrainComposite implements AutoCloseable {
             float viewDepth(float depth) {
                 float n = clipPlanes.x, f = clipPlanes.y;
                 return n * f / (f - depth * (f - n));
+            }
+            // DH and Remix use different clip planes. Compare distances in view space,
+            // with room for DLSS pixel footprints and the sub-block water height.
+            bool lodMatches(float distance) {
+                float d = texture(lodDepth, uv).r;
+                if (!(d > 0.0 && d < 1.0)) return false;
+                float lod = lodProjection.y / (d + lodProjection.x);
+                return abs(lod - distance) <= max(0.65, distance * 0.008);
             }
             vec3 applyAerialPerspective(vec3 surfaceColor, float distance) {
                 if (aerialDensity <= 0.0) return surfaceColor;
@@ -626,6 +636,7 @@ final class TerrainComposite implements AutoCloseable {
                 if (distantRtxStart > 0.0 && coveredTerrain && !surface(rasterDepth) && surface(traced)) {
                     float radial = viewDepth(traced) * length(vec3((uv * 2.0 - 1.0) * projectionSpread, 1.0));
                     if (radial >= distantRtxStart) {
+                        if (!lodMatches(viewDepth(traced))) discard;
                         color = vec4(readRemixColor(tracedUv), 1.0);
                         return;
                     }
@@ -760,9 +771,10 @@ final class TerrainComposite implements AutoCloseable {
     private final boolean[] enabled = new boolean[CAPABILITIES.length];
     private final boolean compatibilityProfile =
             (glGetInteger(GL_CONTEXT_PROFILE_MASK) & GL_CONTEXT_COMPATIBILITY_PROFILE_BIT) != 0;
+    private static final int LOD_UNIT = 19;
     private static final int SECTION_TEXTURE_UNIT = 18;
-    private final int[] textureBindings = new int[SECTION_TEXTURE_UNIT + 1];
-    private final int[] samplerBindings = new int[SECTION_TEXTURE_UNIT + 1];
+    private final int[] textureBindings = new int[LOD_UNIT + 1];
+    private final int[] samplerBindings = new int[LOD_UNIT + 1];
     private final int[] viewport = new int[4];
     private final CompositeDepthFrame<CompositeDepthFrame.Target> frameDepth;
     private final int program;
@@ -781,8 +793,9 @@ final class TerrainComposite implements AutoCloseable {
     private final int directProofGroups;
     private final int earlyPass0;
     private final int preserveBackground;
-    private final int distantFadeRange, distantRtxStart;
-    private float distantStart;
+    private final int distantFadeRange, distantRtxStart, lodProjection;
+    private float distantStart, lod22, lod23;
+    private int lodDepth;
     private float fadeStart, fadeEnd;
     private RasterCheckpoint distantTerrain;
     private RasterCheckpoint nightSky;
@@ -891,6 +904,8 @@ final class TerrainComposite implements AutoCloseable {
         checkRemixAlpha = glGetUniformLocation(program, "checkRemixAlpha");
         directProofGroups = glGetUniformLocation(program, "directProofGroups");
         earlyPass0 = glGetUniformLocation(program, "earlyPass0");
+        glProgramUniform1i(program, glGetUniformLocation(program, "lodDepth"), LOD_UNIT);
+        lodProjection = glGetUniformLocation(program, "lodProjection");
         distantRtxStart = glGetUniformLocation(program, "distantRtxStart");
         distantFadeRange = glGetUniformLocation(program, "distantFadeRange");
         preserveBackground = glGetUniformLocation(program, "preserveBackground");
@@ -1182,9 +1197,21 @@ final class TerrainComposite implements AutoCloseable {
         }
     }
 
+    void distantDepth(int texture, float m22, float m23, boolean zeroToOne) {
+        if (!Float.isFinite(m22) || !Float.isFinite(m23) || m23 == 0f || !glIsTexture(texture)) return;
+        lodDepth = texture;
+        // Clip range is independent of depth direction. Fold NDC remapping into
+        // the coefficients so the shader only needs one reciprocal.
+        lod22 = zeroToOne ? m22 : (m22 - 1f) * 0.5f;
+        lod23 = zeroToOne ? m23 : m23 * 0.5f;
+    }
+
+    boolean hasDistantDepth() { return lodDepth != 0; }
+
     void distantRtx(float start) { distantStart = start; }
 
     void discardTerrainPreview() {
+        lodDepth = 0;
         distantStart = 0;
         distantTerrain = null;
         fadeStart = fadeEnd = 0f;
@@ -1332,6 +1359,8 @@ final class TerrainComposite implements AutoCloseable {
         boolean needsRasterColor = !early && !water && !special;
         if (needsRasterColor) usedUnits |= (1 << 6);
         if (ownedTerrain) usedUnits |= (1 << 16) | (1 << 17);
+        boolean useLod = distantStart > 0f && lodDepth != 0 && glIsTexture(lodDepth);
+        if (useLod) usedUnits |= 1 << LOD_UNIT;
         if (useSections) usedUnits |= (1 << SECTION_TEXTURE_UNIT);
         if (preserveRaster) usedUnits |= (1 << 10) | (1 << 11);
         if (leaves != 0 || (hand && handDrawn)) usedUnits |= (1 << 9);
@@ -1434,7 +1463,11 @@ final class TerrainComposite implements AutoCloseable {
             glProgramUniform1i(program, preserveBackground, keepSky || keepLods ? 1 : 0);
             // Pass 0 runs before DH's own fade. Only later composites need to restore its transition.
             boolean fade = keepLods && ownedTerrain && terrainPreview != TerrainPreview.DEPTH_ONLY;
-            glProgramUniform1f(program, distantRtxStart, keepLods ? distantStart : 0f);
+            glProgramUniform1f(program, distantRtxStart, keepLods && useLod ? distantStart : 0f);
+            if (useLod) {
+                glBindTextureUnit(LOD_UNIT, lodDepth);
+                glProgramUniform2f(program, lodProjection, lod22, lod23);
+            }
             glProgramUniform2f(program, distantFadeRange, fade ? fadeStart : 0f, fade ? fadeEnd : 0f);
             glProgramUniform1i(program, checkRemixAlpha, output != WorldOutput.HYBRID ? 1 : 0);
             glProgramUniform1i(program, translucent, water ? 1 : 0);
