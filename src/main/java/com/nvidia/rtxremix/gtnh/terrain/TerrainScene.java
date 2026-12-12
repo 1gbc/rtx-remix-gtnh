@@ -58,6 +58,14 @@ public final class TerrainScene {
     private final List<DepthGeometry> visibleClearGlass = new ArrayList<>();
     private final List<DepthGeometry> visibleMachines = new ArrayList<>();
     private final List<DepthGeometry> distantLeaves = new ArrayList<>();
+    public RemixMaterialStore.Material distantWater() {
+        return waterMaterial.get(gameDirectory, Layer.WATER);
+    }
+
+    public long distantBlend() {
+        return terrainBlend.nativePtr;
+    }
+
     private long nextHash = 1024;
     private TerrainAtlas atlas;
     private TerrainOptics optics;
@@ -595,7 +603,7 @@ public final class TerrainScene {
         }
         if (layer.isWater()) {
             if (source.media() != null) source.media().separate(vertices, count, TerrainMediaSnapshot.mediumId(Layer.WATER, 0));
-            applyWaterTexcoords(vertices, count, section);
+            applyWaterTexcoords(vertices, count, section.x(), section.y(), section.z());
             return new MeshUploader.WrittenSurface(count, waterMaterial.get(game.mcDataDir.toPath(), layer));
         }
         if (layer == Layer.STAINED_GLASS_PANE || layer == Layer.CHISEL_STAINED_GLASS_PANE
@@ -644,12 +652,12 @@ public final class TerrainScene {
         }
     }
 
-    private static void applyWaterTexcoords(ByteBuffer vertices, int count, TerrainSection section) {
+    public static void applyWaterTexcoords(ByteBuffer vertices, int count, int ox, int oy, int oz) {
         for (int index = 0; index < count; index++) {
             int offset = index * HardcodedVertex.STRIDE;
-            float x = vertices.getFloat(offset) + section.x();
-            float y = vertices.getFloat(offset + 4) + section.y();
-            float z = vertices.getFloat(offset + 8) + section.z();
+            float x = vertices.getFloat(offset) + ox;
+            float y = vertices.getFloat(offset + 4) + oy;
+            float z = vertices.getFloat(offset + 8) + oz;
             float nx = Math.abs(vertices.getFloat(offset + 12));
             float ny = Math.abs(vertices.getFloat(offset + 16));
             float nz = Math.abs(vertices.getFloat(offset + 20));

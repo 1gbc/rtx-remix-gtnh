@@ -21,6 +21,23 @@ public final class RemixAngelicaLoader implements ILateMixinLoader {
             mixins.add("GodforgeRenderMixin");
         }
         if (!loadedMods.contains("angelica")) return mixins;
+        String dh = "com/seibel/distanthorizons/common/render/openGl/postProcessing/";
+        if (Boolean.parseBoolean(System.getProperty("rtxremix.gtnh.distantHorizons", "true"))
+                && hasClass(dh + "copy/GlDhCopyShader.class")) {
+            mixins.add("DistantHorizonsApplyMixin");
+            if (Boolean.parseBoolean(System.getProperty("rtxremix.gtnh.distantRtx", "true"))
+                    && hasClass("com/seibel/distanthorizons/common/render/openGl/terrain/GlDhTerrainShaderProgram.class")
+                    && hasClass("com/seibel/distanthorizons/common/render/openGl/glObject/buffer/GLVertexBuffer.class")) {
+                mixins.add("DistantHorizonsBufferMixin");
+                mixins.add("DistantHorizonsDrawMixin");
+            }
+            if (hasClass("com/seibel/distanthorizons/forge17/RenderHelper.class")) mixins.add("DistantHorizonsWaterMixin");
+            if (hasClass(dh + "fog/GlDhFogRenderer.class")) mixins.add("DistantHorizonsFogMixin");
+            if (hasClass("com/seibel/distanthorizons/common/render/openGl/glObject/shader/GlShaderProgram.class")) {
+                mixins.add("DistantHorizonsLightingMixin");
+            }
+            if (hasClass(dh + "fade/GlDhVanillaFadeShader.class")) mixins.add("DistantHorizonsFadeMixin");
+        }
         String weatherMixin = hasWeatherBatchClass() ? "AngelicaWeatherBatchMixin" : "AngelicaWeatherMixin";
         mixins.addAll(List.of("RenderRegionManagerMixin", "CeleritasTerrainDrawMixin",
                 "CeleritasSectionVersionMixin", "CeleritasTranslucentSortMixin", "AngelicaChestMeshMixin",

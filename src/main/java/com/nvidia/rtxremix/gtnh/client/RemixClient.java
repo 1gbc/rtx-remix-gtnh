@@ -391,6 +391,30 @@ public final class RemixClient {
         return game.theWorld == world && session.shouldSkipTranslucentSort(game, x, y, z, owner, buildTime);
     }
 
+    public static boolean shadingDistantTerrain() {
+        return worldRenderDepth == 1 && wantsTerrain() && session.shadingDistantTerrain();
+    }
+
+    static void lightDistantTerrain(int sun, int sky, int waves) {
+        session.lightDistantTerrain(sun, sky, waves);
+    }
+
+    public static boolean preserveDistantTranslucency() {
+        return worldRenderDepth == 1 && wantsTerrain() && session.preserveDistantTranslucency();
+    }
+
+    public static void distantBuffer(byte[] data, int x, int y, int z) {
+        if (worldRenderDepth == 1 && wantsTerrain()) session.distantBuffer(data, x, y, z);
+    }
+
+    public static void distantTerrainApplied() {
+        if (worldRenderDepth == 1 && wantsTerrain()) session.distantTerrainApplied();
+    }
+
+    public static void distantTerrainFaded(float start, float end) {
+        if (worldRenderDepth == 1 && wantsTerrain()) session.distantTerrainFaded(start, end);
+    }
+
     public static int renderOpaqueTerrain(float partialTicks, IntSupplier draw) {
         var game = Minecraft.getMinecraft();
         if (wantsTerrain() && worldRenderDepth == 1 && game.theWorld != null && game.theWorld == world

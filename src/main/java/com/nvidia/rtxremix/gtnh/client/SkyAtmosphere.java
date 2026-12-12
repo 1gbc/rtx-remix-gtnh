@@ -294,12 +294,22 @@ final class SkyAtmosphere implements AutoCloseable {
         lightingTexture = 0;
     }
 
+    private static int horizonOffset(CameraInfoParameterizedEXT camera) {
+        double u = (Math.atan2(camera.forward.z, -camera.forward.x) + Math.PI * 0.5) / (2 * Math.PI);
+        return Math.floorMod((int) Math.floor(u * WIDTH), WIDTH) * 3;
+    }
+
+    void uploadHorizon(CameraInfoParameterizedEXT camera, int location) {
+        int offset = horizonOffset(camera);
+        org.lwjgl.opengl.GL20C.glUniform4f(location, horizon[offset], horizon[offset + 1], horizon[offset + 2],
+                horizonReady ? 1f : 0f);
+    }
+
     int withHorizonFog(CameraInfoParameterizedEXT camera, float alpha, IntSupplier draw) {
         if (!horizonReady) {
             return draw.getAsInt();
         }
-        double u = (Math.atan2(camera.forward.z, -camera.forward.x) + Math.PI * 0.5) / (2 * Math.PI);
-        int offset = Math.floorMod((int) Math.floor(u * WIDTH), WIDTH) * 3;
+        int offset = horizonOffset(camera);
         try (var stack = MemoryStack.stackPush()) {
             var original = stack.mallocFloat(4);
             glGetFloatv(GL_FOG_COLOR, original);

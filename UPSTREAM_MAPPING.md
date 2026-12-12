@@ -670,3 +670,29 @@ Angelica `WorldSlice#getBlockMetadata` 保留完整整数，GregTech `BlockFrame
   2. **来回移动整区块闪烁**：实机排查确认为 Angelica 的 CPU 动态光源（`DynamicLights`）在 RTX 开启时未被自动抑制（Angelica 原生仅在 Iris 光影激活时关闭 `DynamicLights`），导致移动时反复触发 `ChunkRebuildManager` 整区块重建。新增 `AngelicaDynamicLightsMixin`（经 `RemixAngelicaLoader` 按类存在性加载），在 `RemixClient.wantsTerrain()` 为真时自动返回 `isEnabled() == false` 并跳过 `processChunkRebuilds`，关闭 RTX 后即刻恢复；同时保留视距内部区块驻留保护（`CeleritasTerrainCoverage#shouldKeepSection`）、`hasLiveOpaque` 覆盖与 `TerrainComposite` 斜视角边界平面匹配，恢复 `drawAngelicaDepthOnly` 保持全帧零原版地形着色开销。
   3. **灯笼发光贴图**：GTNH 8192×8192 方块图集此前被 `MAX_PBR_ATLAS_SIDE=4096` 降采样为 4096×4096（`16×16` 灯笼被压成 `8×8`，隔列采样抹掉右边框并拉宽发光区）。现为 `emission` 通道独立使用最高 8192×8192（1:1 对应），并将 `EmissionMask.LANTERN` 调整为铁框/深棕边框不亮（`0`）、外圈橘/青玻璃中等亮（`14~32`）、中心 4 像素最亮（`120`）。
 - **Tests** Java 25 离线 `test :renderer-core:test reobfJar --offline --no-daemon` 与 RTX 5070 OpenGL 4.5 `RenderOwnershipProbe`（含 `verifyCutoutFrameOverGlass`）通过。
+
+## Distant Horizons 远景合成
+
+- **Upstream Reference**　NVIDIAGameWorks/rtx-remix-minecraft main `aa66389ca5bcabfb5cfaed12b9ce3f6c05cfaa19`、v0.1.1 `7d2ba9f18415a6b518b9824a3b8faa79da0d96ac` 和配对 Runtime `a00da12a`。公开 dxvk-remix `d454fd0814f84cfd92390469da998732fea20c02`。GTNewHorizons/Angelica 2.2.43 `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`。本地 DH Forge17 preview8-rple-biomes 以 JAR SHA-256 `AFCBA9CB1A0B54AF327DD10F7B6D3EEA7E4D0DA391B100BCD25F8C95DB3DAB1A` 为准，未推定源码提交。
+- **Reference Files**　两版 `minecraft/mixin/WorldRendererMixin.rtxremix$skipVanillaTerrainLayer` 在 RTX 接管时跳过原版地形。公开 `public/include/remix/remix_c.h` 的 DrawInstance 和配对 Runtime 均无需修改。Angelica `early/celeritas/terrain/MixinRenderGlobal.sortAndRender` 与 DH `forge17.mixin.MixinRenderGlobal.renderLods/renderLodsFade` 共用宿主入口。DH `GlDhMetaRenderer.copyToMcTexture → GlDhCopyShader.renderToFrameBuffer/renderToMcTexture` 和 `assets/distanthorizons/shaders/copy/gl/apply.frag` 写回远景颜色。实机确认 preview8 没有调用同包中的 GlDhApplyShader。核对 `GlDhVanillaFadeShader.onApplyUniforms/onRender` 与 `fade/gl/vanilla_fade.frag` 的径向距离和颜色混合。
+- **Porting Strategy**　E 类可选桥接。沿用 TerrainComposite 的帧内颜色附件检查、地形快照和 RTX 深度。早期直出保留 DH 背景并让 DH 自行渐变。晚合成在不透明阶段已执行 DH 渐变时，按实际起止距离从 RTX 大气散射结果过渡到宿主已渐变颜色。两条路径都不提交 LOD 网格。
+- **Required Differences**　直接跳过宿主颜色会丢失晚合成需要的过渡带，因此 DH 应用后且未提前直出时保留 Angelica 不透明颜色。可能增加绘制开销。DH 关闭、没有应用或附件失配时不使用远景快照。若 DH 提供同帧最终合成回调及渐变区间，可移除内部着色器钩子。
+- **Tests**　见 [兼容记录](COMPATIBILITY.md#distant-horizons)。交叉审查待完成。
+
+DH 雾色适配同属 E 类。检查 `GlDhFogShader.onApplyUniforms` 对 `DhApiFogRenderParam.getFogColor` 的读取。复用 `SkyAtmosphere.pollDome` 已异步取得的显示空间地平线采样和 `withHorizonFog` 的方位角。只在本帧已经绘制 RTX 天空时替换传往 DH 的雾色，保留原 alpha 和 DH 自己的雾密度。宿主提供统一天空颜色后可移除该钩子。
+
+### DH 透明阶段
+
+- **Upstream Reference**　沿用上节 NVIDIA main、发行配对、公开 Runtime、Angelica 和 DH preview8 JAR。未修改 JNI、Remix Runtime 或水材质。
+- **Reference Files**　DH `forge17.mixin.MixinRenderGlobal.renderLodsFade` 在 sortAndRender 尾部调用 `forge17.RenderHelper.renderFade(true)` 和 `ClientApi.renderFadeTransparent`。核对 `fade/gl/vanilla_fade.frag` 的整屏颜色及 alpha 输出。对照 Angelica `MixinRenderGlobal.sortAndRender`、本地 `CeleritasTerrainDrawMixin`、`RemixSession.captureDeferredTranslucency` 与 `TerrainComposite.visiblePhysicalSurface`。
+- **Porting Strategy**　E 类桥接。仅主视图已写回 DH 远景、存在延迟场景且成功捕获非空透明绘制列表时，跳过 DH 第二次全屏渐变。仍使用原有水面遮挡、颜色和深度检查。按 DH 实际渐变范围向同层 afterWaterColor 过渡。仅深度绘制时不读取无效颜色。
+- **Required Differences**　透明绘制后的全屏写回使合成器无法确认宿主颜色是否仍属于水面。直接放宽颜色检查会覆盖真实的后绘制元素。DH 关闭、没有完成捕获或不在主视图时保留原行为。若 DH 支持在最终合成后执行只针对远景的渐变，可移除此拦截。
+- **Tests**　见 [DH 水面对照](BENCHMARKS.md#dh-水面对照)。RenderOwnershipProbe 覆盖近景光追、远水渐变、覆盖物和深度。
+
+### DH 简化网格进入 Remix
+
+- **Upstream Reference**　沿用本节 NVIDIA main、发行配对、公开 Runtime、Angelica 和 preview8 JAR 的固定版本。
+- **Reference Files**　核对 renderer-core 的 MeshUploader.upload、RemixMeshStore.Mesh.draw/retire、CloudShadows.createMesh 和本地 TerrainScene 的顶点色混合、applyWaterTexcoords 与 WaterMaterial.get。DH core/dataObjects/render/bufferBuilding/LodQuadBuilder、common/render/openGl/glObject/buffer/GLVertexBuffer.uploadBuffer、terrain/GlDhTerrainShaderProgram.render、GlShaderProgram、assets/distanthorizons/shaders/terrain/gl 的顶点与片元入口、GlDhFogRenderer.render 及 Angelica LodRendererEvents 的雾开关。
+- **Porting Strategy**　B 类复用上传器、材质库、实例变换和延迟回收。E 类转换 Forge17 DH 独有的 16 字节顶点及区块位置。按 EDhApiBlockMaterial.WATER（12）区分水面，按正交矩形裁掉近景，仍由同一 Remix 场景照明。RTX 生效时跳过 DH 雾后处理，取代先前的雾色改写。
+- **Required Differences**　官方跳过宿主地形的入口无法取得 DH 合并后的面和区块坐标。仅从 DH 实际绑定的缓冲取快照，避免读取 GPU。DH 顶点布局、着色器源码和绑定顺序均有版本风险。未提交区域保留宿主颜色，升级时复核材质号和顶点格式。若上游提供 DH 网格源可删除采集桥。
+- **Tests**　DistantSceneTest 覆盖缓冲和裁剪，RenderOwnershipProbe 覆盖过渡、远景命中、深度和后绘制覆盖。实机见 BENCHMARKS.md。待独立交叉审查。

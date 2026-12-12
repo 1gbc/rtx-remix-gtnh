@@ -63,7 +63,9 @@ final class TerrainComposite implements AutoCloseable {
             uniform bool checkRemixAlpha;
             uniform uint directProofGroups;
             uniform bool earlyPass0;
-            uniform bool preserveNightSky;
+            uniform bool preserveBackground;
+            uniform vec2 distantFadeRange;
+            uniform float distantRtxStart;
             uniform bool solidLeaves;
             uniform bool tessellatorColor;
             in vec2 uv;
@@ -98,6 +100,15 @@ final class TerrainComposite implements AutoCloseable {
             }
             bool surface(float depth) {
                 return depth > 0.0 && depth < 1.0;
+            }
+            vec3 fadeTerrain(vec3 lit, float distance, ivec2 pixel, sampler2D checkpoint) {
+                if (distantRtxStart > 0.0 || distantFadeRange.y <= 0.0) return lit;
+                vec2 plane = (uv * 2.0 - 1.0) * projectionSpread;
+                float radial = distance * length(vec3(plane, 1.0));
+                if (radial <= distantFadeRange.x) return lit;
+                // Use the verified host draw for this layer, before later overlays.
+                float weight = smoothstep(distantFadeRange.x, distantFadeRange.y, radial);
+                return mix(lit, texelFetch(checkpoint, pixel, 0).rgb, weight);
             }
             uint sectionState(ivec3 section) {
                 ivec2 cell = section.xz - sectionGrid.xy;
@@ -534,10 +545,12 @@ final class TerrainComposite implements AutoCloseable {
                     vec3 rgb = texelFetch(remixColor, ray, 0).rgb;
                     float rayDepth = texelFetch(remixDepth, ray, 0).r;
                     // A sky miss carries the lighting dome, not the visible sky drawn before terrain.
-                    if (preserveNightSky && rayDepth >= 1.0) discard;
-                    if (surface(rayDepth) && aerialDensity > 0.0) {
+                    if (preserveBackground && rayDepth >= 1.0) discard;
+                    if (surface(rayDepth) && (aerialDensity > 0.0 || distantFadeRange.y > 0.0)) {
                         float hostDepth = earlyPass0 ? rayDepth : texelFetch(terrainDepth, pixel, 0).r;
-                        rgb = applyAerialPerspective(rgb, viewDepth(surface(hostDepth) ? hostDepth : rayDepth));
+                        float distance = viewDepth(surface(hostDepth) ? hostDepth : rayDepth);
+                        rgb = applyAerialPerspective(rgb, distance);
+                        if (surface(hostDepth)) rgb = fadeTerrain(rgb, distance, pixel, terrainPreviewColor);
                     }
                     color = vec4(rgb, 1.0);
                     gl_FragDepth = rayDepth;
@@ -576,7 +589,10 @@ final class TerrainComposite implements AutoCloseable {
                                         && !recoverGlassEdge(pixel, physical, traced, tracedUv)) discard;
                                 color = vec4(applyAerialPerspective(readRemixColor(tracedUv), viewDepth(nearest)), 1.0);
                             } else {
-                                color = vec4(applyAerialPerspective(scatterWater(waterColor(nearest), nearest), viewDepth(nearest)), 1.0);
+                                float distance = viewDepth(nearest);
+                                vec3 lit = applyAerialPerspective(scatterWater(waterColor(nearest), nearest), distance);
+                                if (!hostTranslucentDepthOnly) lit = fadeTerrain(lit, distance, pixel, afterWaterColor);
+                                color = vec4(lit, 1.0);
                             }
                             gl_FragDepth = texelFetch(terrainDepth, pixel, 0).r;
                             return;
@@ -607,6 +623,13 @@ final class TerrainComposite implements AutoCloseable {
                             && abs(viewDepth(shape) - shapeDistance) <= max(0.008, 0.001 * shapeDistance);
                     if (!matchesOwnedShape) discard;
                 }
+                if (distantRtxStart > 0.0 && coveredTerrain && !surface(rasterDepth) && surface(traced)) {
+                    float radial = viewDepth(traced) * length(vec3((uv * 2.0 - 1.0) * projectionSpread, 1.0));
+                    if (radial >= distantRtxStart) {
+                        color = vec4(readRemixColor(tracedUv), 1.0);
+                        return;
+                    }
+                }
                 if (coveredTerrain && !legacyDepthCut && (fullyCoveredTerrain || partialTerrain)) {
                     if (traced <= 0.0) discard;
                     bool hostSurface = surface(rasterDepth);
@@ -636,7 +659,7 @@ final class TerrainComposite implements AutoCloseable {
                             bool edge = adjacentHostSky(pixel, size);
                             // An isolated night miss inside a wall must agree with the plane
                             // on both sides. Never infer a surface where raster also saw sky.
-                            bool interior = !edge && preserveNightSky && !tracedSurface;
+                            bool interior = !edge && preserveBackground && !tracedSurface;
                             vec2 recovered;
                             if ((distant && (edge || interior)
                                     && recoverDistantPlane(pixel, size, raySize, rasterDepth, interior, recovered))
@@ -649,9 +672,14 @@ final class TerrainComposite implements AutoCloseable {
                         // A verified plane can resolve quantization, never an explicitly pending section.
                         if (checkSection && !sectionOwnsColor(rasterDepth, uv, matchingRay)) discard;
                     }
-                    if (preserveNightSky && !tracedSurface) discard;
+                    if (preserveBackground && !tracedSurface) discard;
                     vec3 rgb = readRemixColor(tracedUv);
-                    color = vec4(tracedSurface ? applyAerialPerspective(rgb, viewDepth(hostSurface ? rasterDepth : traced)) : rgb, 1.0);
+                    if (tracedSurface) {
+                        float distance = viewDepth(hostSurface ? rasterDepth : traced);
+                        rgb = applyAerialPerspective(rgb, distance);
+                        if (hostSurface) rgb = fadeTerrain(rgb, distance, pixel, terrainPreviewColor);
+                    }
+                    color = vec4(rgb, 1.0);
                     if (seedDepth && tracedSurface && (!hostSurface || depthMatches(traced, rasterDepth, 0.0))) {
                         gl_FragDepth = min(rasterDepth, traced);
                     }
@@ -752,7 +780,11 @@ final class TerrainComposite implements AutoCloseable {
     private final int checkRemixAlpha;
     private final int directProofGroups;
     private final int earlyPass0;
-    private final int preserveNightSky;
+    private final int preserveBackground;
+    private final int distantFadeRange, distantRtxStart;
+    private float distantStart;
+    private float fadeStart, fadeEnd;
+    private RasterCheckpoint distantTerrain;
     private RasterCheckpoint nightSky;
     private int pass0Query;
     private int pass0ColorAttachment;
@@ -859,7 +891,9 @@ final class TerrainComposite implements AutoCloseable {
         checkRemixAlpha = glGetUniformLocation(program, "checkRemixAlpha");
         directProofGroups = glGetUniformLocation(program, "directProofGroups");
         earlyPass0 = glGetUniformLocation(program, "earlyPass0");
-        preserveNightSky = glGetUniformLocation(program, "preserveNightSky");
+        distantRtxStart = glGetUniformLocation(program, "distantRtxStart");
+        distantFadeRange = glGetUniformLocation(program, "distantFadeRange");
+        preserveBackground = glGetUniformLocation(program, "preserveBackground");
         translucent = glGetUniformLocation(program, "translucent");
         repairEdges = glGetUniformLocation(program, "repairEdges");
         specialOnly = glGetUniformLocation(program, "specialOnly");
@@ -1135,7 +1169,25 @@ final class TerrainComposite implements AutoCloseable {
         nightSky = color == 0 ? null : new RasterCheckpoint(target, color);
     }
 
+    void markDistantTerrain(CompositeDepthFrame.Target target) {
+        int color = target == null ? 0 : rasterColorAttachment(target);
+        distantTerrain = color == 0 ? null : new RasterCheckpoint(target, color);
+        fadeStart = fadeEnd = 0f;
+    }
+
+    void distantFade(float start, float end) {
+        if (distantTerrain != null && start > 0f && end > start && Float.isFinite(end)) {
+            fadeStart = start;
+            fadeEnd = end;
+        }
+    }
+
+    void distantRtx(float start) { distantStart = start; }
+
     void discardTerrainPreview() {
+        distantStart = 0;
+        distantTerrain = null;
+        fadeStart = fadeEnd = 0f;
         nightSky = null;
         terrainPreviewTarget = null;
         terrainPreview = TerrainPreview.UNVERIFIED;
@@ -1374,10 +1426,16 @@ final class TerrainComposite implements AutoCloseable {
             glProgramUniform1i(program, legacyDepthCut, strictDepth ? 1 : 0);
             glProgramUniform1i(program, seedRemixDepth, seedDepth ? 1 : 0);
             glProgramUniform1i(program, earlyPass0, early ? 1 : 0);
-            boolean keepSky = nightSky != null && nightSky.target().equals(target)
-                    && (early ? rasterColorAttachment(target) == nightSky.colorAttachment()
-                              : ownedTerrain && terrainPreviewColorAttachment == nightSky.colorAttachment());
-            glProgramUniform1i(program, preserveNightSky, keepSky ? 1 : 0);
+            int background = early && (nightSky != null || distantTerrain != null) ? rasterColorAttachment(target)
+                    : ownedTerrain ? terrainPreviewColorAttachment : 0;
+            boolean keepSky = nightSky != null && nightSky.target().equals(target) && nightSky.colorAttachment() == background;
+            boolean keepLods = distantTerrain != null && distantTerrain.target().equals(target)
+                    && distantTerrain.colorAttachment() == background;
+            glProgramUniform1i(program, preserveBackground, keepSky || keepLods ? 1 : 0);
+            // Pass 0 runs before DH's own fade. Only later composites need to restore its transition.
+            boolean fade = keepLods && ownedTerrain && terrainPreview != TerrainPreview.DEPTH_ONLY;
+            glProgramUniform1f(program, distantRtxStart, keepLods ? distantStart : 0f);
+            glProgramUniform2f(program, distantFadeRange, fade ? fadeStart : 0f, fade ? fadeEnd : 0f);
             glProgramUniform1i(program, checkRemixAlpha, output != WorldOutput.HYBRID ? 1 : 0);
             glProgramUniform1i(program, translucent, water ? 1 : 0);
             glProgramUniform1i(program, specialOnly, special ? 1 : 0);

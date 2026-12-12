@@ -147,6 +147,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private boolean earlyEntityFailed;
     private long machineCandidates, conditionalLayers;
     private CompositeDepthFrame.Target pass0Target;
+    private final DistantScene distantScene;
+    private boolean distantTerrain;
+    private float visibleSkyOpacity;
     private float primaryTerrainTicks = Float.NaN;
     private boolean primaryTerrainAttempted;
     private boolean primaryTerrainCovered;
@@ -398,6 +401,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 frameDepth, scene.terrain());
         skyDome = scene.skyDome();
         var meshes = new MeshUploader(quadIndices, MemoryUtil::memAlloc, MemoryUtil::memFree);
+        distantScene = new DistantScene(scene, meshes);
         chests = new ChestScene(meshes, scene);
         terrain = new TerrainScene(api, meshes, scene, gameDirectory, RemixClient.wantsPhysicalGlass(),
                 RemixClient.wantsModFluids());
@@ -411,9 +415,11 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     void beginWorldFrame() {
         worldFrame.beginWorld();
+        distantScene.begin();
         terrain.beginFrame();
         weather.reset();
         composite.discardTerrainPreview();
+        visibleSkyOpacity = 0f;
         angelicaTerrainCoverage = null;
         partialTerrainVisible = false;
         directTerrainCoverage = null;
@@ -447,7 +453,41 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         else worldFrame.renderOpaque(this, frame);
     }
 
+    boolean shadingDistantTerrain() {
+        return Float.isFinite(primaryTerrainTicks) && visibleSkyOpacity > 0f && atmosphere != null;
+    }
+
+    void lightDistantTerrain(int sun, int sky, int waves) {
+        var world = Minecraft.getMinecraft().theWorld;
+        float rain = world.getRainStrength(primaryTerrainTicks);
+        glUniform4f(sun, sunX, sunY, sunZ, 1f - 0.8f * rain);
+        atmosphere.uploadHorizon(skyCamera.parameters(), sky);
+        // Keep the phase continuous at large coordinates without uploading the full camera position.
+        float time = ((world.getTotalWorldTime() & 4095L) + primaryTerrainTicks) / 4096f;
+        glUniform3f(waves, (float) (skyCamera.eyeX() % 256), (float) (skyCamera.eyeZ() % 256), time);
+    }
+
+    boolean preserveDistantTranslucency() {
+        // DH's second fullscreen fade would modify the color after the verified Celeritas pass.
+        return distantTerrain && worldFrame.hasLateOpaqueCapture() && !deferredTranslucentBuilds.isEmpty();
+    }
+
+    void distantBuffer(byte[] data, int x, int y, int z) {
+        if (Float.isFinite(primaryTerrainTicks) && !primaryTerrainAttempted) distantScene.capture(data,x,y,z);
+    }
+
+    void distantTerrainApplied() {
+        if (Float.isFinite(primaryTerrainTicks) && !primaryTerrainAttempted) distantTerrain = true;
+    }
+
+    void distantTerrainFaded(float start, float end) {
+        if (distantTerrain && Float.isFinite(primaryTerrainTicks) && pass0Target == null) {
+            composite.distantFade(start, end);
+        }
+    }
+
     int renderHostOpaqueTerrain(Minecraft game, float partialTicks, IntSupplier draw) {
+        distantTerrain = false;
         if (PRIMARY_SCENE) primaryTerrainTicks = partialTicks;
         primaryTerrainAttempted = false;
         keepBlockEntityBackground = false;
@@ -502,6 +542,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private boolean beginTerrainAssessment(Minecraft game) {
         if (!Float.isFinite(primaryTerrainTicks) || primaryTerrainAttempted) return false;
         primaryTerrainAttempted = true;
+        if (distantTerrain) composite.markDistantTerrain(currentCompositeTarget(game.getFramebuffer()));
         return RemixClient.canCheckpointWorldRaster()
                 && (underwaterEnabled() || !game.renderViewEntity.isInsideOfMaterial(Material.water))
                 && !game.renderViewEntity.isInsideOfMaterial(Material.lava);
@@ -558,6 +599,12 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             return;
         }
         if (angelicaDepthOnlyTarget == null) {
+            draw.run();
+            return;
+        }
+        // DH fades host color at sortAndRender TAIL. A depth-only draw would fade empty sky into LODs.
+        if (distantTerrain && !cameraUnderwater) {
+            retainedTerrainColorForDirectOutput = true;
             draw.run();
             return;
         }
@@ -720,6 +767,12 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 && (partialAngelica || (primaryTerrainCovered
                         && (RemixClient.angelicaLoaded() || coveredHostTranslucency || unresolvedTranslucency.isEmpty())));
         boolean enableWater = deferredWater || (canUseWater && !frame.sameFrame() && frame.translucentHookSeen());
+        // The outer chunk ring can lack renderable neighbors. Let the LOD fill uncovered rays there.
+        int lodChunks = Math.max(1, minecraft.gameSettings.renderDistanceChunks - 1);
+        if (distantTerrain && supportsAtmosphere(minecraft) && !cameraUnderwater
+                && distantScene.draw(camera, lodChunks, terrain)) {
+            composite.distantRtx(lodChunks * 16f);
+        }
         return terrain.drawPrepared(camera.eyeX(), camera.eyeY(), camera.eyeZ(), camera.originX(), camera.originZ(), enableWater,
                 deferredGlass, clearGlass,
                 enabled(Option.SOLID_LEAVES) && !RemixClient.angelicaLoaded() && !leafMaskFailed, angelicaTerrainRange,
@@ -1643,6 +1696,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     void beforeWindowChange() {
         pass0Target = null;
         composite.discardTerrainPreview();
+        visibleSkyOpacity = 0f;
         if (SAME_FRAME_SCENE) {
             worldFrame.invalidate();
             composite.discardLateRasterCheckpoint();
@@ -1714,6 +1768,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         cameraCapture.capture(skyCamera, game.renderViewEntity, partialTicks);
         horizonCamera = skyCamera;
         atmosphere.draw(skyCamera.parameters(), sunX, sunY, sunZ, opacity, game.theWorld.getMoonPhase() / 8f);
+        visibleSkyOpacity = opacity;
         if (sunY < -0.04f) composite.markNightSky(currentCompositeTarget(game.getFramebuffer()));
     }
 
@@ -1988,7 +2043,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 () -> { if (godforge != null) godforge.releaseTextures(); },
                 () -> { if (worldEntities != null) worldEntities.releaseTextures(); });
     }
-    @Override public void resetTerrainState() { terrain.resetHostState(); }
+    @Override public void resetTerrainState() { distantScene.reset(); terrain.resetHostState(); }
     @Override public void releaseBlockAtlas() { terrain.releaseAtlas(); }
     @Override public void releaseWaterMaterials() {
         underwaterLook.clear();
@@ -2047,6 +2102,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         checkedTranslucentSections = 0;
         unresolvedTranslucentSections = 0;
         composite.discardTerrainPreview();
+        visibleSkyOpacity = 0f;
         lateRasterComposites = 0;
         tessellatorHandoffs = tessellatorReplays = 0;
         waterComposited = false;

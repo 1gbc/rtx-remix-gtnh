@@ -292,3 +292,17 @@ Vanilla-like 在块更新、图集重载、飞行、传送、下界及返回主�
 - **Forge 持久箱子。** 使用 `-Drtxremix.gtnh.retainedChests=true`。最终测试日志确认 Forge 后端生效，单箱、双箱和末影箱可开合，前景方块遮住后方箱子的重叠部分，拆除后的单箱部件未再出现。资源重载后仍能捕获剩余箱子，在原点 2048 处只捕获新区域的箱子，切到下界只捕获下界箱子，返回后恢复主世界箱子。截图可见水晶箱里的钻石。有效证据在 `.local/renderer-next-qa/matrix-20261124-204720/X-forge`。较早矩阵的 `X-forge` 仍加载了 Angelica，已排除该轮记录。
 - **Angelica 缓存 TESR 与持久箱子叠加。** 同时启用 `angelicaChests` 和 `retainedChests`。在独立复测中，初始单箱、双箱和末影箱均进入光追，开合正常。单箱拆除后只提交仍在原地的双箱和末影箱。传送到原点 2048 和进入下界时只提交各自场景中的箱子，返回后恢复主世界箱子。水晶箱由宿主绘制，靠近时其中的钻石可见。10 张截图和运行日志位于 `.local/renderer-next-qa/matrix-20261124-204720/X-retained`。
 - **Celeritas 水面。** 使用 `-Drtxremix.gtnh.celeritasWater=true`，在同机位用面板对应的折射开关先关后开。静水池横跨沼泽、针叶林和区块边界，旁边有阶梯流水和模组油池，前方用红色染色玻璃遮住部分静水。Compact 与 Vanilla-like 均确认裸露水面折射及阶梯流水可见，玻璃和油池保持可见。玻璃后方及少量岸边像素保留宿主水色。刷新资源后两种布局再次确认水面折射，Compact 的阶梯水状态在刷新后发生了变化。原始三阶段证据见 `.local/renderer-next-qa/matrix-20261124-204222/W-compact` 和 `W-vanilla`。
+
+## Distant Horizons
+
+Angelica 2.2.43 与 Forge17 preview8-rple-biomes 的实验性兼容。启用 DH 的 DEFAULT 渲染器，建议保留 DOUBLE_PASS，让晚合成能在不透明阶段取得渐变。仅在透明阶段渐变或关闭渐变时，不额外推断过渡距离。可用 `-Drtxremix.gtnh.distantHorizons=false` 关闭桥接。其他 DH 版本的内部着色器名称和 uniform 顺序可能不同。
+
+272 项 CPU 测试通过。RTX 5070 OpenGL 4.5 RenderOwnershipProbe 检查白天直出未命中、附件替换、渐变起点前、中点、终点后、深度保持及下一帧失效。未覆盖远景水面、真实山地移动、各天气色差及长时间性能。
+
+使用 RTX 云层时建议在 DH 中设置 `enableCloudRendering = false` 并重载世界，避免叠加方块云。桥接不会自动修改 DH 配置。实测近景 8 区块、DH 32 区块时，地平线偏蓝已改善，超平坦地面仍可辨认远近明暗带。详见 [实机记录](BENCHMARKS.md#distant-horizons-首轮功能验证)。
+
+DH preview8 水面回归已在超平坦水世界复测，原生与 DLSS 均恢复近景反射。成功捕获透明绘制时由 RTX 执行水面渐变，跳过 DH 第二次全屏渐变。远水仍偏蓝，尚未验证用户原存档的沼泽及睡莲。
+
+### DH 远景光追范围
+
+Forge17 preview8-rple-biomes 主世界非水下视角默认启用简化地形和水面网格。用 -Drtxremix.gtnh.distantRtx=false 关闭原生远景提交。未就绪、超预算和其他透明材质保留 DH 绘制。RTX 天空生效时跳过 DH 的距离雾，保留天空本身的大气效果。上述行为取代前文仅混合远景和改写雾色的说明。尚未验证其他 DH 版本和复杂存档。

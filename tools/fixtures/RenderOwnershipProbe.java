@@ -60,6 +60,7 @@ final class RenderOwnershipProbe {
                 glfwMakeContextCurrent(window);
                 GL.createCapabilities();
                 System.out.println(glGetString(GL_RENDERER) + " / " + glGetString(GL_VERSION));
+                verifyDistantShaders();
                 var failures = new ArrayList<String>();
                 verify(false, false, false, failures);
                 verify(true, false, false, failures);
@@ -69,6 +70,7 @@ final class RenderOwnershipProbe {
                 verify(true, false, true, failures);
                 verify(false, true, true, failures);
                 verify(true, true, true, failures);
+                verify(true, true, false, true, failures);
                 verifyDepthOnlyAdversarialCases(false, false, failures);
                 verifyDepthOnlyAdversarialCases(true, false, failures);
                 verifyDepthOnlyAdversarialCases(false, true, failures);
@@ -228,7 +230,46 @@ final class RenderOwnershipProbe {
         }
     }
 
+    private static void verifyDistantShaders() {
+        var root = "/assets/distanthorizons/shaders/terrain/gl/";
+        try (var vertex = RenderOwnershipProbe.class.getResourceAsStream(root + "vert.vert");
+                var fragment = RenderOwnershipProbe.class.getResourceAsStream(root + "frag.frag")) {
+            if (vertex == null && fragment == null) return;
+            require(vertex != null && fragment != null, "incomplete DH terrain shader pair");
+            var lighting = new DistantLighting();
+            int program = glCreateProgram();
+            try {
+                for (var input : List.of(vertex, fragment)) {
+                    int shader = glCreateShader(input == vertex ? GL_VERTEX_SHADER : GL_FRAGMENT_SHADER);
+                    try {
+                        glShaderSource(shader, lighting.patch(new String(input.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)));
+                        glCompileShader(shader);
+                        require(glGetShaderi(shader, GL_COMPILE_STATUS) == GL_TRUE, glGetShaderInfoLog(shader));
+                        glAttachShader(program, shader);
+                    } finally {
+                        glDeleteShader(shader);
+                    }
+                }
+                glLinkProgram(program);
+                require(glGetProgrami(program, GL_LINK_STATUS) == GL_TRUE, glGetProgramInfoLog(program));
+                for (String name : List.of("remixSun", "remixSky", "remixWaves", "uLightMap", "uBlockAtlas")) {
+                    require(glGetUniformLocation(program, name) >= 0, "missing DH uniform " + name);
+                }
+                System.out.println("PASS Distant Horizons terrain shader pair with material and sky lighting");
+            } finally {
+                glDeleteProgram(program);
+            }
+        } catch (java.io.IOException error) {
+            throw new java.io.UncheckedIOException(error);
+        }
+    }
+
     private static void verify(boolean writesDepth, boolean requireTerrainCoverage, boolean depthOnly, List<String> failures) {
+        verify(writesDepth, requireTerrainCoverage, depthOnly, false, failures);
+    }
+
+    private static void verify(boolean writesDepth, boolean requireTerrainCoverage, boolean depthOnly,
+            boolean distant, List<String> failures) {
         int fbo = glCreateFramebuffers();
         int hostColor = texture(GL_RGBA8);
         int hostDepth = texture(GL_DEPTH_COMPONENT32F);
@@ -254,6 +295,13 @@ final class RenderOwnershipProbe {
             colors(hostColor, opaqueColor);
             var target = TerrainComposite.currentTarget(fbo, WIDTH, 1);
             require(target != null, "host framebuffer");
+            if (distant) {
+                // Initial allocation / resize invalidates all checkpoints. Exercise the next stable frame.
+                composite.captureTerrainPreview(target, depthOnly);
+                composite.discardTerrainPreview();
+                composite.markDistantTerrain(target);
+                composite.distantFade(112f, 142f);
+            }
             composite.captureTerrainPreview(target, depthOnly);
             // The main host layer wrote no color in depth-only mode. These colors
             // belong to separate host draws and arrive after the terrain checkpoint.
@@ -318,6 +366,7 @@ final class RenderOwnershipProbe {
                     RTX_SHADOW, HOST_OVERLAY, HOST_BLEND, HOST_OVERLAY, RTX, RTX, RTX, HOST_OVERLAY, HOST_OVERLAY, HOST_BLEND,
                     RTX, RTX, HOST_BLEND};
             String mode = writesDepth ? "depth-writing host" : "depth-write-disabled host";
+            if (distant) mode += ", DH active";
             if (requireTerrainCoverage) mode += ", verified terrain only";
             if (depthOnly) mode += ", depth-only terrain";
             for (int x = 0; x < WIDTH; x++) {
@@ -328,6 +377,15 @@ final class RenderOwnershipProbe {
                     failures.add("%s: %s expected %06x at depth %.4f, got %06x at %.4f"
                             .formatted(mode, CASES[x], expected[x], after[x], rgb, depth.get(x)));
                 }
+            }
+            if (distant) {
+                // Move the fade interval in front of this miniature water surface.
+                composite.distantFade(0.06f, 0.12f);
+                colors(hostColor, mixedHost);
+                require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                        machines, 0, null, true, true, state, false), "DH far water");
+                require(readColor(1) == HOST_BLEND && readColor(9) == HOST_OVERLAY
+                        && Math.abs(readDepth(1) - WATER) < 1e-6f, "DH water %06x overlay %06x depth %f".formatted(readColor(1), readColor(9), readDepth(1)));
             }
             colors(hostColor, mixedHost);
             depths(rtxDepth, new float[WIDTH]);
@@ -1209,6 +1267,17 @@ final class RenderOwnershipProbe {
             colors(rayColor, ray);
             depths(rayDepth, traced);
             glClearTexImage(hostDepth, 0, GL_DEPTH_COMPONENT, GL_FLOAT, stack.floats(1f));
+            composite.markDistantTerrain(target);
+            require(composite.drawPass0(target, rayColor, rayDepth, 0.05f, 256f), "daytime DH Pass 0");
+            require(readColor(0) == RTX && readColor(1) == host[1] && readDepth(1) == 1f,
+                    "DH color survives daytime dome misses without occluding near terrain");
+            glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, replacementColor, 0);
+            colors(replacementColor, host);
+            require(composite.drawPass0(target, rayColor, rayDepth, 0.05f, 256f), "DH attachment replacement");
+            require(readColor(1) == ray[1], "a replacement attachment cannot inherit DH");
+            glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, hostColor, 0);
+            composite.discardTerrainPreview();
+            colors(hostColor, host);
             composite.markNightSky(target);
             require(composite.drawPass0(target, rayColor, rayDepth, 0.05f, 256f), "night Pass 0");
             require(composite.drawPass0Fallback(target, raster), "conditional night cutout draw");
@@ -1617,6 +1686,54 @@ final class RenderOwnershipProbe {
                     0, 0, null, false, true, null, false), "depth-only unwritten RTX warmup draw");
             require(readColor(0) == HOST_BACKGROUND && readColor(16) == HOST_BACKGROUND,
                     "unwritten RTX depth still skips both covered host surfaces and cutout gaps");
+            composite.discardTerrainPreview();
+            composite.setProjection(70f, 1f);
+            Arrays.fill(host, HOST_BACKGROUND);
+            Arrays.fill(rasterDepth, 0.9998f);
+            rasterDepth[9] = 0.9f;
+            rasterDepth[10] = (256f - 0.05f * 256f / 96f) / (256f - 0.05f);
+            colors(hostColor, host);
+            depths(hostDepth, rasterDepth);
+            depths(rtxDepth, rasterDepth);
+            composite.markDistantTerrain(target);
+            composite.distantFade(64f, 128f);
+            composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.COVERED_WITH_COLOR);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    0, 0, null, false, true, null, false), "DH transition");
+            require(readColor(9) == RTX && readColor(11) == HOST_BACKGROUND
+                    && Math.abs((readColor(10) >> 16) - 134) <= 2, "near RTX, midpoint blend and distant DH");
+            require(Math.abs(readDepth(10) - rasterDepth[10]) < 1e-6f, "DH fade preserves opaque depth");
+            colors(hostColor, host);
+            Arrays.fill(grazingDepth, 0.9998f);
+            depths(lowResolutionDepth, grazingDepth);
+            require(composite.drawTerrain(target, rtxColor, lowResolutionDepth, 0.05f, 256f, false,
+                    0, 0, null, false, true, null, false), "DH reduced-resolution transition");
+            require(readColor(9) == RTX && readColor(11) == HOST_BACKGROUND
+                    && Math.abs((readColor(10) >> 16) - 134) <= 2, "DH follows output depth at reduced resolution");
+            composite.distantRtx(100f);
+            colors(hostColor, host);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    0, 0, null, false, true, null, false) && readColor(10) == RTX && readColor(11) == RTX,
+                    "DH mesh submission keeps near RTX at the transition");
+            composite.discardTerrainPreview();
+            Arrays.fill(rasterDepth, 1f);
+            depths(hostDepth, rasterDepth);
+            colors(hostColor, host);
+            composite.markDistantTerrain(target);
+            composite.distantRtx(100f);
+            composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.COVERED_WITH_COLOR);
+            host[12] = HOST_OVERLAY;
+            colors(hostColor, host);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    0, 0, null, false, true, null, false) && readColor(11) == RTX && readColor(12) == HOST_OVERLAY
+                    && readDepth(11) == 1f, "DH far hits keep host overlays and depth");
+            Arrays.fill(rasterDepth, 0.9998f);
+            depths(hostDepth, rasterDepth);
+            composite.discardTerrainPreview();
+            colors(hostColor, host);
+            composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.COVERED_WITH_COLOR);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    0, 0, null, false, true, null, false) && readColor(11) == RTX, "DH fade expires next frame");
             require(glGetError() == GL_NO_ERROR, "terrain ownership OpenGL error");
             System.out.println("Verified terrain ownership: direct RTX color on covered cutouts, host overlays, sky and unwritten frames");
         } finally {
