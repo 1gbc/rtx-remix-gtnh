@@ -30,4 +30,9 @@ public abstract class DistantHorizonsLightingMixin {
     private void remixGtnh$lightTerrain(CallbackInfo ci) {
         if (remixGtnh$lighting != null) remixGtnh$lighting.bind(id);
     }
+
+    @Inject(method = "unbind", at = @At("HEAD"), require = 0)
+    private void remixGtnh$restoreSky(CallbackInfo ci) {
+        if (remixGtnh$lighting != null) remixGtnh$lighting.unbind();
+    }
 }

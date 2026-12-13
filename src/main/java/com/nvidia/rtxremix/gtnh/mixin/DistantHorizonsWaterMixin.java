@@ -12,6 +12,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class DistantHorizonsWaterMixin {
     @Inject(method = "renderFade(Z)V", at = @At("HEAD"), cancellable = true, require = 0)
     private static void remixGtnh$preserveTranslucency(boolean transparent, CallbackInfo ci) {
-        if (transparent && RemixClient.preserveDistantTranslucency()) ci.cancel();
+        // The terrain and water programs now supply their own coverage. Applying
+        // the vanilla fullscreen fade as well washes out the last host chunks.
+        if (RemixClient.separateDistantLayers() || (transparent && RemixClient.preserveDistantTranslucency())) ci.cancel();
     }
 }

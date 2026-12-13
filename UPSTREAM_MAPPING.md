@@ -704,3 +704,11 @@ DH 雾色适配同属 E 类。检查 `GlDhFogShader.onApplyUniforms` 对 `DhApiF
 - **Porting Strategy**　B 类适配独立投影距离比较，E 类获取 DH 纹理。核对 LodRenderer、GlDhMetaRenderer.copyToMcTexture/getActiveDepthTextureId、RenderUtil.setDhProjectionMatrix/setClipPlanes、DhApiRenderParam.dhProjectionMatrix。参考 DH 的 fade/gl/vanilla_fade.frag 中 calcViewPosition，在 DH 清理前读取 OpenGL 实际 GL_CLIP_DEPTH_MODE。反向 Z 也可以使用负一到正一的裁剪范围，不能通过 m23 符号推断。读取 m22 和 m23 以反解观察空间距离，避免使用可能未应用 7.5 格钳制的 nearClipPlane。
 - **Required Differences**　Remix 额外的光追命中可能来自缺面后的山背。仅宿主未占用的远景允许替换，深度不符保留 DH，矩阵不可用时关闭网格提交。屏幕空间随机丢弃不能直接用于有反射和间接照明的持久网格。缓冲超过余量时记住所需面数，允许后续较小缓冲进入。仍需独立交叉审查。
 - **Tests**　RenderOwnershipProbe 同一光追命中分别模拟前景阻挡和表面一致，检查深度和后绘制颜色。自然地形对照见 BENCHMARKS.md。
+
+### Complementary Unbound + Euphoria 的分层过渡
+
+- **Upstream Reference**　沿用前述 NVIDIA main aa66389ca5bcabfb5cfaed12b9ce3f6c05cfaa19、DH preview8 和 GTNewHorizons/Angelica 2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6。对照本机 ComplementaryUnbound r5.9 + EuphoriaPatches 1.10.0 生成后的着色器。包内文件没有 Git 元数据，以下列出 SHA-256 前 16 位，未打包第三方文件。
+- **Reference Files**　Angelica 的 net/coderbot/iris/uniforms/CameraUniforms.getRenderDistanceInBlocks。光影包 shaders/program 下 dh_terrain.glsl（3830712A5B6330EC）第 84–207 行的材质、圆柱距离、抖动和光照，dh_water.glsl（F73B388360A70381）第 116–207 行的近景深度、垂直距离倍率和反射，deferred1.glsl（2067C39FBBADB919）第 159–201 和 488–506 行的独立远景深度、GetLODShadows 和环境遮蔽。DH GlDhMetaRenderer.getActiveColorTextureId、getActiveDepthTextureId 和 RenderHelper.renderFade。
+- **Porting Strategy**　B 类适配。地形覆盖率在实际视距的 40% 到 60% 之间平滑上升，静态有序抖动，水面使用两倍垂直距离并渐变透明度。光追几何继续在近景边界外提交，避免重复表面。屏幕合成优先检查宿主深度及后绘制内容，仅在空白处选用同一可见表面的光追颜色或独立 DH 颜色。无匹配的光追时用 DH 深度近似太阳遮挡和局部遮蔽。
+- **Required Differences**　E 类桥接。无 Iris G-buffer、时域累积或光影包的材质库。复用 RTX 的相机、太阳和天空。仅对回退层使用 8 步短距离屏幕追踪与 4 邻域遮蔽，避免给 RTX 再叠一层阴影。保留原生水材质，独立图层可用时跳过 DH 额外的整屏渐变。未更换天空或启用额外白雾。
+- **Tests**　RenderOwnershipProbe 加入独立颜色、深度错位、相邻水面选择、前景覆盖和宿主深度断言。实机对照见 BENCHMARKS.md。待独立交叉审查。

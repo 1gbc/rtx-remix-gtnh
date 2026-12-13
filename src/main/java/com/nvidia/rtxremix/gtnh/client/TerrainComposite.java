@@ -67,6 +67,9 @@ final class TerrainComposite implements AutoCloseable {
             uniform vec2 distantFadeRange;
             uniform float distantRtxStart;
             uniform sampler2D lodDepth;
+            uniform sampler2D lodColor;
+            uniform float lodRadius;
+            uniform vec4 lodSun;
             uniform vec2 lodProjection;
             uniform bool solidLeaves;
             uniform bool tessellatorColor;
@@ -86,6 +89,43 @@ final class TerrainComposite implements AutoCloseable {
             }
             // DH and Remix use different clip planes. Compare distances in view space,
             // with room for DLSS pixel footprints and the sub-block water height.
+            float lodViewDepth(vec2 coord) {
+                float d = texture(lodDepth, coord).r;
+                return d > 0.0 && d < 1.0 ? lodProjection.y / (d + lodProjection.x) : -1.0;
+            }
+            float lodCylinder(float z) {
+                vec2 plane = (uv * 2.0 - 1.0) * projectionSpread;
+                vec3 ray = worldForward + worldRight * plane.x + worldUp * plane.y;
+                return z * max(length(ray.xz), abs(ray.y));
+            }
+            // Apply short-range occlusion only to the raster LOD. Traced surfaces
+            // already have visibility, secondary lighting and shadows.
+            vec3 shadedLod(vec3 base, float z) {
+                const vec2 taps[4] = vec2[4](vec2(1,0),vec2(0,1),vec2(-1,0),vec2(0,-1));
+                vec2 stepUv = 2.0 / vec2(textureSize(lodDepth, 0));
+                float occlusion = 0.0;
+                for (int k = 0; k < 4; ++k) {
+                    float delta = z - lodViewDepth(uv + taps[k] * stepUv);
+                    occlusion += smoothstep(0.3, 1.5, delta) * (1.0 - smoothstep(3.0, 10.0, delta));
+                }
+                // Short screen-space sun trace in DH view space. Stop at the viewport
+                // and limit thickness so a distant silhouette cannot darken the whole valley.
+                float shadow = 0.0;
+                if (lodSun.w > 0.0 && z > 0.0) {
+                    vec3 dir = vec3(dot(worldRight, lodSun.xyz), dot(worldUp, lodSun.xyz),
+                                    dot(worldForward, lodSun.xyz));
+                    vec3 point = vec3((uv * 2.0 - 1.0) * projectionSpread, 1.0) * z;
+                    for (int i = 1; i <= 8; ++i) {
+                        vec3 samplePos = point + dir * (float(i) * 2.5);
+                        if (samplePos.z <= 0.0) break;
+                        vec2 at = 0.5 + 0.5 * samplePos.xy / (projectionSpread * samplePos.z);
+                        if (any(lessThan(at, vec2(0))) || any(greaterThan(at, vec2(1)))) break;
+                        float dz = samplePos.z - lodViewDepth(at);
+                        shadow = max(shadow, smoothstep(0.25, 1.0, dz) * (1.0 - smoothstep(3.5, 5.0, dz)));
+                    }
+                }
+                return base * (1.0 - 0.055 * occlusion) * (1.0 - 0.34 * lodSun.w * shadow);
+            }
             bool lodMatches(float distance) {
                 float d = texture(lodDepth, uv).r;
                 if (!(d > 0.0 && d < 1.0)) return false;
@@ -534,6 +574,23 @@ final class TerrainComposite implements AutoCloseable {
                 if (!centerValid) discard;
                 return readRemixColor(remixUv(samplePoint));
             }
+            // Only the outer ring of a verified host water surface can transition
+            // to DH. Match vertical height, since the same 1/9-block offset can
+            // translate into many blocks of ray distance at grazing angles.
+            vec3 transitionWater(vec3 lit, float z) {
+                if (lodRadius <= 0.0) return lit;
+                vec2 plane = (uv * 2.0 - 1.0) * projectionSpread;
+                vec3 ray = worldForward + worldRight * plane.x + worldUp * plane.y;
+                float edge = z * max(abs(ray.x), abs(ray.z)) / lodRadius;
+                if (edge < 0.68 || ray.y >= -0.015) return lit;
+                float other = lodViewDepth(uv);
+                if (other <= 0.0 || abs(other-z) > 0.08*z) return lit;
+                float dy = (other-z) * ray.y;
+                if (dy < -0.05 || dy > 0.23) return lit;
+                vec4 layer = texture(lodColor, uv);
+                if (layer.a <= 0.0) return lit;
+                return mix(lit, layer.rgb, smoothstep(0.68, 0.97, edge) * 0.88);
+            }
             vec3 scatterWater(vec3 rayColor, float water) {
                 if (waterView.w <= 0.0) return rayColor;
                 vec3 view = vec3((uv * 2.0 - 1.0) * projectionSpread, 1.0);
@@ -600,7 +657,8 @@ final class TerrainComposite implements AutoCloseable {
                                 color = vec4(applyAerialPerspective(readRemixColor(tracedUv), viewDepth(nearest)), 1.0);
                             } else {
                                 float distance = viewDepth(nearest);
-                                vec3 lit = applyAerialPerspective(scatterWater(waterColor(nearest), nearest), distance);
+                                vec3 lit = transitionWater(scatterWater(waterColor(nearest), nearest), distance);
+                                lit = applyAerialPerspective(lit, distance);
                                 if (!hostTranslucentDepthOnly) lit = fadeTerrain(lit, distance, pixel, afterWaterColor);
                                 color = vec4(lit, 1.0);
                             }
@@ -633,7 +691,24 @@ final class TerrainComposite implements AutoCloseable {
                             && abs(viewDepth(shape) - shapeDistance) <= max(0.008, 0.001 * shapeDistance);
                     if (!matchesOwnedShape) discard;
                 }
-                if (distantRtxStart > 0.0 && coveredTerrain && !surface(rasterDepth) && surface(traced)) {
+                // Preserve host ownership before resolving the independent DH layer.
+                if (lodRadius > 0.0 && coveredTerrain && !surface(rasterDepth)) {
+                    float z = lodViewDepth(uv);
+                    if (z > 0.0 && lodCylinder(z) >= 0.4 * lodRadius) {
+                        vec4 layer = texture(lodColor, uv);
+                        bool tracedLod = distantRtxStart > 0.0 && surface(traced) && lodMatches(viewDepth(traced));
+                        if (tracedLod) {
+                            color = vec4(applyAerialPerspective(readRemixColor(tracedUv), z), 1.0);
+                            return;
+                        }
+                        if (layer.a > 0.99) {
+                            color = vec4(applyAerialPerspective(shadedLod(layer.rgb, z), z), 1.0);
+                            return;
+                        }
+                        discard;
+                    }
+                }
+                if (lodRadius <= 0.0 && distantRtxStart > 0.0 && coveredTerrain && !surface(rasterDepth) && surface(traced)) {
                     float radial = viewDepth(traced) * length(vec3((uv * 2.0 - 1.0) * projectionSpread, 1.0));
                     if (radial >= distantRtxStart) {
                         if (!lodMatches(viewDepth(traced))) discard;
@@ -710,7 +785,8 @@ final class TerrainComposite implements AutoCloseable {
                 if (translucent) {
                     float water = visibleWater(uv);
                     if (!surface(water)) discard;
-                    color = vec4(applyAerialPerspective(scatterWater(waterColor(water), water), viewDepth(water)), 1.0);
+                    vec3 lit = transitionWater(scatterWater(waterColor(water), water), viewDepth(water));
+                    color = vec4(applyAerialPerspective(lit, viewDepth(water)), 1.0);
                     return;
                 }
                 float distance = viewDepth(raster);
@@ -771,10 +847,11 @@ final class TerrainComposite implements AutoCloseable {
     private final boolean[] enabled = new boolean[CAPABILITIES.length];
     private final boolean compatibilityProfile =
             (glGetInteger(GL_CONTEXT_PROFILE_MASK) & GL_CONTEXT_COMPATIBILITY_PROFILE_BIT) != 0;
+    private static final int LOD_COLOR_UNIT = 20;
     private static final int LOD_UNIT = 19;
     private static final int SECTION_TEXTURE_UNIT = 18;
-    private final int[] textureBindings = new int[LOD_UNIT + 1];
-    private final int[] samplerBindings = new int[LOD_UNIT + 1];
+    private final int[] textureBindings = new int[LOD_COLOR_UNIT + 1];
+    private final int[] samplerBindings = new int[LOD_COLOR_UNIT + 1];
     private final int[] viewport = new int[4];
     private final CompositeDepthFrame<CompositeDepthFrame.Target> frameDepth;
     private final int program;
@@ -795,7 +872,9 @@ final class TerrainComposite implements AutoCloseable {
     private final int preserveBackground;
     private final int distantFadeRange, distantRtxStart, lodProjection;
     private float distantStart, lod22, lod23;
-    private int lodDepth;
+    private int lodDepth, lodColor;
+    private float lodRadius;
+    private final int lodRadiusUniform, lodSun;
     private float fadeStart, fadeEnd;
     private RasterCheckpoint distantTerrain;
     private RasterCheckpoint nightSky;
@@ -905,6 +984,9 @@ final class TerrainComposite implements AutoCloseable {
         directProofGroups = glGetUniformLocation(program, "directProofGroups");
         earlyPass0 = glGetUniformLocation(program, "earlyPass0");
         glProgramUniform1i(program, glGetUniformLocation(program, "lodDepth"), LOD_UNIT);
+        glProgramUniform1i(program, glGetUniformLocation(program, "lodColor"), LOD_COLOR_UNIT);
+        lodSun = glGetUniformLocation(program, "lodSun");
+        lodRadiusUniform = glGetUniformLocation(program, "lodRadius");
         lodProjection = glGetUniformLocation(program, "lodProjection");
         distantRtxStart = glGetUniformLocation(program, "distantRtxStart");
         distantFadeRange = glGetUniformLocation(program, "distantFadeRange");
@@ -1208,9 +1290,19 @@ final class TerrainComposite implements AutoCloseable {
 
     boolean hasDistantDepth() { return lodDepth != 0; }
 
+    void distantColor(int texture) { lodColor = texture; }
+
+    void distantLayers(CameraInfoParameterizedEXT camera, float radius, float x, float y, float z, float sunlight) {
+        setWorldBasis(camera);
+        glProgramUniform4f(program, lodSun, x, y, z, sunlight);
+        lodRadius = radius;
+    }
+
     void distantRtx(float start) { distantStart = start; }
 
     void discardTerrainPreview() {
+        lodRadius = 0f;
+        lodColor = 0;
         lodDepth = 0;
         distantStart = 0;
         distantTerrain = null;
@@ -1359,7 +1451,10 @@ final class TerrainComposite implements AutoCloseable {
         boolean needsRasterColor = !early && !water && !special;
         if (needsRasterColor) usedUnits |= (1 << 6);
         if (ownedTerrain) usedUnits |= (1 << 16) | (1 << 17);
-        boolean useLod = distantStart > 0f && lodDepth != 0 && glIsTexture(lodDepth);
+        boolean layers = lodRadius > 0f && ownedTerrain && lodColor > 0 && lodColor != terrainPreviewColorAttachment
+                && glIsTexture(lodColor);
+        boolean useLod = (distantStart > 0f || layers) && lodDepth != 0 && glIsTexture(lodDepth);
+        if (useLod && layers) usedUnits |= 1 << LOD_COLOR_UNIT;
         if (useLod) usedUnits |= 1 << LOD_UNIT;
         if (useSections) usedUnits |= (1 << SECTION_TEXTURE_UNIT);
         if (preserveRaster) usedUnits |= (1 << 10) | (1 << 11);
@@ -1464,7 +1559,9 @@ final class TerrainComposite implements AutoCloseable {
             // Pass 0 runs before DH's own fade. Only later composites need to restore its transition.
             boolean fade = keepLods && ownedTerrain && terrainPreview != TerrainPreview.DEPTH_ONLY;
             glProgramUniform1f(program, distantRtxStart, keepLods && useLod ? distantStart : 0f);
+            glProgramUniform1f(program, lodRadiusUniform, keepLods && useLod && layers ? lodRadius : 0f);
             if (useLod) {
+                if (layers) glBindTextureUnit(LOD_COLOR_UNIT, lodColor);
                 glBindTextureUnit(LOD_UNIT, lodDepth);
                 glProgramUniform2f(program, lodProjection, lod22, lod23);
             }

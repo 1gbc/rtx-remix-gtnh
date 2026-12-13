@@ -252,7 +252,8 @@ final class RenderOwnershipProbe {
                 }
                 glLinkProgram(program);
                 require(glGetProgrami(program, GL_LINK_STATUS) == GL_TRUE, glGetProgramInfoLog(program));
-                for (String name : List.of("remixSun", "remixSky", "remixWaves", "uLightMap", "uBlockAtlas")) {
+                for (String name : List.of("remixSun", "remixSky", "remixWaves", "remixRange",
+                        "remixDome", "remixHasDome", "uLightMap", "uBlockAtlas")) {
                     require(glGetUniformLocation(program, name) >= 0, "missing DH uniform " + name);
                 }
                 System.out.println("PASS Distant Horizons terrain shader pair with material and sky lighting");
@@ -386,6 +387,29 @@ final class RenderOwnershipProbe {
                         machines, 0, null, true, true, state, false), "DH far water");
                 require(readColor(1) == HOST_BLEND && readColor(9) == HOST_OVERLAY
                         && Math.abs(readDepth(1) - WATER) < 1e-6f, "DH water %06x overlay %06x depth %f".formatted(readColor(1), readColor(9), readDepth(1)));
+                int farColor = texture(GL_RGBA8), farDepth = texture(GL_R32F);
+                try {
+                    int[] tint = new int[WIDTH];
+                    Arrays.fill(tint, HOST_BLEND);
+                    colors(farColor, tint);
+                    float[] lod = new float[WIDTH];
+                    lod[1] = 0.5f; // 1/6 unit from the camera, matching WATER.
+                    lod[2] = 0.2f; // Unrelated surface behind the adjacent pixel.
+                    depths(farDepth, lod);
+                    composite.distantDepth(farDepth, 0f, 1f / 12f, true);
+                    composite.distantColor(farColor);
+                    composite.distantLayers(CameraInfoParameterizedEXT.builder().forward(0,-0.28f,0.96f)
+                            .right(1,0,0).up(0,0.96f,0.28f).build(), 0.16f, 0, 1, 0, 1);
+                    composite.distantRtx(0.16f);
+                    colors(hostColor, mixedHost);
+                    require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                            machines, 0, null, true, true, state, false), "DH water transition");
+                    require(readColor(1) != RTX && readColor(1) != HOST_BLEND && readColor(2) == RTX
+                            && readColor(9) == HOST_OVERLAY && Math.abs(readDepth(1) - WATER) < 1e-6f,
+                            "DH blend must preserve unmatched water, overlay and host depth");
+                } finally {
+                    glDeleteTextures(new int[]{farColor, farDepth});
+                }
             }
             colors(hostColor, mixedHost);
             depths(rtxDepth, new float[WIDTH]);
@@ -1745,6 +1769,29 @@ final class RenderOwnershipProbe {
                 require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
                         0, 0, null, false, true, null, false) && readColor(11) == RTX,
                         "DH reverse depth matches for clip control zeroToOne=" + zeroToOne);
+            }
+            int lodColor = texture(GL_RGBA8);
+            try {
+                int[] lod = new int[WIDTH];
+                Arrays.fill(lod, HOST_BLEND);
+                colors(lodColor, lod);
+                composite.distantColor(lodColor);
+                composite.distantLayers(CameraInfoParameterizedEXT.builder()
+                        .forward(0, 0, 1).right(1, 0, 0).up(0, 1, 0).build(), 112f, 0f, 1f, 0f, 1f);
+                colors(hostColor, host);
+                require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                        0, 0, null, false, true, null, false), "independent DH color");
+                require(readColor(11) == RTX && readColor(12) == HOST_OVERLAY && readDepth(11) == 1f,
+                        "independent DH layer keeps traced terrain and overlays");
+                Arrays.fill(grazingDepth, 7.539045f / 85f - 0.0052059665f);
+                depths(lowResolutionDepth, grazingDepth);
+                colors(hostColor, host);
+                require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                        0, 0, null, false, true, null, false) && readColor(11) == HOST_BLEND
+                        && readColor(12) == HOST_OVERLAY && readDepth(11) == 1f,
+                        "closer DH surface supplies its own color when the traced mesh is incomplete");
+            } finally {
+                glDeleteTextures(lodColor);
             }
             Arrays.fill(rasterDepth, 0.9998f);
             depths(hostDepth, rasterDepth);

@@ -13,9 +13,10 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(targets = "com.seibel.distanthorizons.common.render.openGl.GlDhMetaRenderer", remap = false)
 public abstract class DistantHorizonsDepthMixin {
     @Shadow public abstract int getActiveDepthTextureId();
+    @Shadow public abstract int getActiveColorTextureId();
 
     @Inject(method = "copyToMcTexture", at = @At("TAIL"), require = 0)
     private void remixGtnh$depth(@Coerce Object param, CallbackInfo ci) {
-        RemixClient.distantDepth(getActiveDepthTextureId(), param);
+        RemixClient.distantDepth(getActiveDepthTextureId(), getActiveColorTextureId(), param);
     }
 }

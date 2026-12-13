@@ -395,8 +395,12 @@ public final class RemixClient {
         return worldRenderDepth == 1 && wantsTerrain() && session.shadingDistantTerrain();
     }
 
-    static void lightDistantTerrain(int sun, int sky, int waves) {
-        session.lightDistantTerrain(sun, sky, waves);
+    static int lightDistantTerrain(int sun, int sky, int waves, int range) {
+        return session.lightDistantTerrain(sun, sky, waves, range);
+    }
+
+    public static boolean separateDistantLayers() {
+        return shadingDistantTerrain() && session.separateDistantLayers();
     }
 
     public static boolean preserveDistantTranslucency() {
@@ -407,8 +411,8 @@ public final class RemixClient {
         if (worldRenderDepth == 1 && wantsTerrain()) session.distantBuffer(data, x, y, z);
     }
 
-    public static void distantDepth(int texture, Object param) {
-        if (worldRenderDepth == 1 && wantsTerrain()) session.distantDepth(texture, param);
+    public static void distantDepth(int texture, int color, Object param) {
+        if (worldRenderDepth == 1 && wantsTerrain()) session.distantDepth(texture, color, param);
     }
 
     public static void distantTerrainApplied() {

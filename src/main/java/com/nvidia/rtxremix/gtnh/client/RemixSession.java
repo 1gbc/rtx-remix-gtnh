@@ -457,14 +457,25 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         return Float.isFinite(primaryTerrainTicks) && visibleSkyOpacity > 0f && atmosphere != null;
     }
 
-    void lightDistantTerrain(int sun, int sky, int waves) {
+    int lightDistantTerrain(int sun, int sky, int waves, int range) {
         var world = Minecraft.getMinecraft().theWorld;
+        glUniform1f(range, cameraUnderwater || unknownDhProjection ? 0f : lodChunks(Minecraft.getMinecraft()) * 16f);
         float rain = world.getRainStrength(primaryTerrainTicks);
         glUniform4f(sun, sunX, sunY, sunZ, 1f - 0.8f * rain);
         atmosphere.uploadHorizon(skyCamera.parameters(), sky);
         // Keep the phase continuous at large coordinates without uploading the full camera position.
         float time = ((world.getTotalWorldTime() & 4095L) + primaryTerrainTicks) / 4096f;
         glUniform3f(waves, (float) (skyCamera.eyeX() % 256), (float) (skyCamera.eyeZ() % 256), time);
+        return atmosphere.lightingTexture();
+    }
+
+    private static int lodChunks(Minecraft game) {
+        // Angelica CameraUniforms.getRenderDistanceInBlocks, default Celeritas tracking.
+        return Math.max(1, game.gameSettings.renderDistanceChunks - 1);
+    }
+
+    boolean separateDistantLayers() {
+        return distantTerrain && composite.hasDistantDepth() && !cameraUnderwater;
     }
 
     boolean preserveDistantTranslucency() {
@@ -481,7 +492,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private java.lang.reflect.Field dhProjection, dh22, dh23;
     private boolean unknownDhProjection;
 
-    void distantDepth(int texture, Object param) {
+    void distantDepth(int texture, int color, Object param) {
         if (unknownDhProjection || !distantTerrain || primaryTerrainAttempted || param == null || texture <= 0) return;
         try {
             if (dhProjection == null) {
@@ -493,9 +504,11 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             Object matrix = dhProjection.get(param);
             // Sample the live GL clip control before DH restores host state. Forge17
             // can use a reversed projection with the default [-1,1] clip range.
-            if (matrix != null) composite.distantDepth(texture, dh22.getFloat(matrix), dh23.getFloat(matrix),
-                    org.lwjgl.opengl.GL45C.glGetInteger(org.lwjgl.opengl.GL45C.GL_CLIP_DEPTH_MODE)
-                            == org.lwjgl.opengl.GL45C.GL_ZERO_TO_ONE);
+            if (matrix != null) {
+                composite.distantColor(color);
+                composite.distantDepth(texture, dh22.getFloat(matrix), dh23.getFloat(matrix),
+                        glGetInteger(GL_CLIP_DEPTH_MODE) == GL_ZERO_TO_ONE);
+            }
         } catch (ReflectiveOperationException | IllegalArgumentException error) {
             unknownDhProjection = true;
             RemixClient.LOG.warn("Unknown DH projection, retaining raster LODs", error);
@@ -794,10 +807,13 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                         && (RemixClient.angelicaLoaded() || coveredHostTranslucency || unresolvedTranslucency.isEmpty())));
         boolean enableWater = deferredWater || (canUseWater && !frame.sameFrame() && frame.translucentHookSeen());
         // The outer chunk ring can lack renderable neighbors. Let the LOD fill uncovered rays there.
-        int lodChunks = Math.max(1, minecraft.gameSettings.renderDistanceChunks - 1);
+        int lodChunks = lodChunks(minecraft);
         if (distantTerrain && composite.hasDistantDepth() && supportsAtmosphere(minecraft) && !cameraUnderwater
-                && distantScene.draw(camera, lodChunks, terrain)) {
-            composite.distantRtx(lodChunks * 16f);
+                && !unknownDhProjection) {
+            float sunlight = Math.min(1f, Math.max(0f, sunY * 4f))
+                    * (1f - minecraft.theWorld.getRainStrength(frame.partialTicks()));
+            composite.distantLayers(camera.parameters(), lodChunks * 16f, sunX, sunY, sunZ, sunlight);
+            if (distantScene.draw(camera, lodChunks, terrain)) composite.distantRtx(lodChunks * 16f);
         }
         return terrain.drawPrepared(camera.eyeX(), camera.eyeY(), camera.eyeZ(), camera.originX(), camera.originZ(), enableWater,
                 deferredGlass, clearGlass,
