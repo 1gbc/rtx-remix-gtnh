@@ -23,6 +23,16 @@ public final class CapturedEntityGeometry {
         this(copyVertices(source, topology), topology);
     }
 
+    /** Adopts a newly created, unshared vertex byte array without making a defensive copy. */
+    public static CapturedEntityGeometry adopt(byte[] vertices, Topology topology) {
+        int bytes = vertices.length;
+        if (bytes == 0 || bytes % (topology.verticesPerFace() * HardcodedVertex.STRIDE) != 0
+                || bytes > MAX_VERTICES * HardcodedVertex.STRIDE) {
+            throw new IllegalArgumentException("Entity geometry requires a bounded number of complete faces");
+        }
+        return new CapturedEntityGeometry(vertices, topology);
+    }
+
     private CapturedEntityGeometry(byte[] vertices, Topology topology) {
         this.vertices = vertices;
         this.topology = topology;

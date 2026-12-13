@@ -120,10 +120,10 @@ final class WorldEntityCapture {
         if (angelica ? GLStateManager.isRecordingDisplayList() : glGetInteger(GL_LIST_INDEX) != 0) return false;
         var surface = currentSurface();
         if (surface == null) return false;
-        var vertices = modelGeometry(model, scale);
-        if (vertices == null) return false;
+        var modelGeom = cachedModelGeometry(model, scale);
+        if (modelGeom.geometry == null) return false;
         int color = currentColor(angelica);
-        if (color != -1) vertices = vertices.withUniformColor(color);
+        var vertices = modelGeom.tinted(color);
         if (!capturePart(owner, surface, vertices, source, camera, null)) return false;
         return allowDepthOnly && angelica && canDepthOnlyModelPart(owner, surface, vertices);
     }
@@ -154,9 +154,9 @@ final class WorldEntityCapture {
         boolean blended = surface.state().blended();
         boolean hasColor = batch.remixGtnh$hasColor();
         int currentColor = hasColor ? -1 : currentColor(angelica);
-        var vertices = LegacyEntityVertices.decode(batch.remixGtnh$vertices(), batch.remixGtnh$usedInts(),
+        var vertices = LegacyEntityVertices.decodeGeometry(batch.remixGtnh$vertices(), batch.remixGtnh$usedInts(),
                 hasColor, batch.remixGtnh$hasNormals(), topology, currentColor);
-        if (vertices == null || !capturePart(owner, surface, new CapturedEntityGeometry(vertices, topology), source, camera,
+        if (vertices == null || !capturePart(owner, surface, vertices, source, camera,
                 blended ? null : onPublished)) return BatchCapture.NONE;
         return blended ? BatchCapture.BLENDED : BatchCapture.DEPTH_WRITING;
     }
@@ -280,12 +280,16 @@ final class WorldEntityCapture {
     }
 
     CapturedEntityGeometry modelGeometry(ModelRenderer model, float scale) {
+        return cachedModelGeometry(model, scale).geometry;
+    }
+
+    private ModelGeometry cachedModelGeometry(ModelRenderer model, float scale) {
         var geometry = models.get(model);
-        if (geometry == null || geometry.scale() != scale) {
+        if (geometry == null || geometry.scale != scale) {
             geometry = new ModelGeometry(scale, readModel(model, scale));
             models.put(model, geometry);
         }
-        return geometry.geometry();
+        return geometry;
     }
 
     private static CapturedEntityGeometry readModel(ModelRenderer model, float scale) {
@@ -306,9 +310,10 @@ final class WorldEntityCapture {
             }
         }
         if (input.position() == 0) return null;
-        var output = ByteBuffer.allocate(input.position() / 32 * HardcodedVertex.STRIDE).order(ByteOrder.nativeOrder());
+        byte[] outputBytes = new byte[input.position() / 32 * HardcodedVertex.STRIDE];
+        var output = ByteBuffer.wrap(outputBytes).order(ByteOrder.nativeOrder());
         TerrainVertexFormat.FORGE.transcode(input.flip(), output);
-        return new CapturedEntityGeometry(output);
+        return CapturedEntityGeometry.adopt(outputBytes, Topology.QUADS);
     }
 
     int publish(World world, SceneCamera camera) {
@@ -504,6 +509,24 @@ final class WorldEntityCapture {
 
     private record Surface(int texture, ResourceLocation name, EntitySurface state) {}
     private record Texture(long handle, int bytes) {}
-    private record ModelGeometry(float scale, CapturedEntityGeometry geometry) {}
+    private static final class ModelGeometry {
+        final float scale;
+        final CapturedEntityGeometry geometry;
+        private int lastTintColor = -1;
+        private CapturedEntityGeometry lastTinted;
+
+        ModelGeometry(float scale, CapturedEntityGeometry geometry) {
+            this.scale = scale;
+            this.geometry = geometry;
+        }
+
+        CapturedEntityGeometry tinted(int color) {
+            if (color == -1) return geometry;
+            if (lastTinted != null && lastTintColor == color) return lastTinted;
+            lastTintColor = color;
+            lastTinted = geometry.withUniformColor(color);
+            return lastTinted;
+        }
+    }
     private record DepthMesh(int buffer, int vertices, GeometryDepthMask.DepthBounds bounds) {}
 }

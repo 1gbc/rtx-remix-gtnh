@@ -59,7 +59,11 @@ public final class TerrainScene {
     private final List<DepthGeometry> visibleMachines = new ArrayList<>();
     private final List<DepthGeometry> distantLeaves = new ArrayList<>();
     public RemixMaterialStore.Material distantWater() {
-        return waterMaterial.get(gameDirectory, Layer.WATER);
+        return distantWater(Layer.WATER);
+    }
+
+    public RemixMaterialStore.Material distantWater(Layer layer) {
+        return waterMaterial.get(gameDirectory, layer != null && layer.isWater() ? layer : Layer.WATER);
     }
 
     public long distantBlend() {
@@ -337,7 +341,7 @@ public final class TerrainScene {
             var clearGlass = clearCutout == null ? null : new TerrainSectionMeshes.ClearGlass<>(clearCutout, clearNative);
             return new TerrainSectionMeshes<>(opaque, decal, leaves, water, glass, clearGlass,
                     uploadTranslucentFallback(section, surfaces, water == null, glass == null),
-                    new SectionData(meshLights, atlasCells));
+                    new SectionData(meshLights, AtlasAnimations.compact(atlasCells)));
         } catch (RuntimeException | LinkageError error) {
             if (decal != null) discardLayerAfterFailure(error, decal);
             if (clearNative != null) discardLayerAfterFailure(error, clearNative);
@@ -727,7 +731,7 @@ public final class TerrainScene {
 
     public void releaseWaterMaterials() { waterMaterial.close(); }
 
-    private record SectionData(List<BlockLights.Source> lightSources, BitSet atlasCells) {}
+    private record SectionData(List<BlockLights.Source> lightSources, int[] atlasCells) {}
 
     public static Layer waterLayer(BiomeGenBase biome) {
         if (BiomeDictionary.isBiomeOfType(biome, BiomeDictionary.Type.SWAMP)) return Layer.WATER_SWAMP;

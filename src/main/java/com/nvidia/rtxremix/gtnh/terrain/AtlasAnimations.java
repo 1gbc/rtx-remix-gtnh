@@ -1,11 +1,13 @@
 package com.nvidia.rtxremix.gtnh.terrain;
 
+import com.gtnewhorizons.angelica.glsm.GLSMQueries;
 import com.nvidia.rtxremix.HardcodedVertex;
 import com.nvidia.rtxremix.RemixAPI;
 import com.nvidia.rtxremix.TextureBatchEntry;
 import com.nvidia.rtxremix.TextureFormat;
 import com.nvidia.rtxremix.TexturePatch;
 import com.nvidia.rtxremix.TexturePatchInfo;
+import com.nvidia.rtxremix.gtnh.client.RemixClient;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import org.apache.logging.log4j.LogManager;
 import org.lwjgl.system.MemoryUtil;
@@ -71,8 +73,11 @@ final class AtlasAnimations {
         if (texture == 0 || failed || argb == null || width <= 0 || height <= 0
                 || x < 0 || y < 0 || x > this.width - width || y > this.height - height) return;
         long pixels = (long) width * height;
-        if (pixels > argb.length || pixels > MAX_BYTES / Integer.BYTES || !containsUsedCell(x, y, width, height)
-                || glGetInteger(GL_TEXTURE_BINDING_2D) != atlas) return;
+        if (pixels > argb.length || pixels > MAX_BYTES / Integer.BYTES || !containsUsedCell(x, y, width, height)) return;
+        int bound = RemixClient.angelicaLoaded()
+                ? GLSMQueries.glGetInteger(GL_TEXTURE_BINDING_2D)
+                : glGetInteger(GL_TEXTURE_BINDING_2D);
+        if (bound != atlas) return;
         long key = AtlasMaterials.tileKey(x, y);
         Region previous = pending.get(key);
         int previousBytes = previous == null ? 0 : previous.argb().length * Integer.BYTES;
@@ -95,9 +100,26 @@ final class AtlasAnimations {
         }
     }
 
+    private static final int[] EMPTY_CELLS = new int[0];
+
+    static int[] compact(BitSet cells) {
+        int count = cells.cardinality();
+        if (count == 0) return EMPTY_CELLS;
+        int[] compacted = new int[count];
+        int i = 0;
+        for (int bit = cells.nextSetBit(0); bit >= 0; bit = cells.nextSetBit(bit + 1)) {
+            compacted[i++] = bit;
+        }
+        return compacted;
+    }
+
     void beginFrame() { inUse.clear(); }
 
     void use(BitSet cells) { inUse.or(cells); }
+
+    void use(int[] cells) {
+        for (int cell : cells) inUse.set(cell);
+    }
 
     private boolean containsUsedCell(int x, int y, int width, int height) {
         int lastColumn = (x + width - 1) / CELL;

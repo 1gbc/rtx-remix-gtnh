@@ -105,7 +105,9 @@ public final class RemixMeshStore {
         private Instance() {}
 
         public void show(Mesh nextMesh, Transform transform, int category, long blend) {
-            if (!live.contains(nextMesh)) throw new IllegalArgumentException("Mesh is outside this store");
+            if (nextMesh == null || nextMesh.ownerStore() != RemixMeshStore.this) {
+                throw new IllegalArgumentException("Mesh is outside this store");
+            }
             if (!nextMesh.available()) throw new IllegalStateException("Mesh is no longer available for drawing");
             if (mesh != nextMesh) close();
             if (handle == 0) {
@@ -152,6 +154,8 @@ public final class RemixMeshStore {
             this.references = references;
             this.bytes = bytes;
         }
+
+        private RemixMeshStore ownerStore() { return RemixMeshStore.this; }
 
         public boolean available() { return !retiring && !destroyed; }
 

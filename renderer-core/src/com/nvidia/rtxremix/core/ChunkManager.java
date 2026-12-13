@@ -234,7 +234,9 @@ public final class ChunkManager<F, S, D, M> {
             SubmittedSection<D, M> onSubmitted, Consumer<D> onClearGlass) {
         int drawn = 0;
         double farthestSquared = 0;
-        for (var resident : sections.residents()) {
+        var residentList = sections.residents();
+        for (int i = 0, n = residentList.size(); i < n; i++) {
+            var resident = residentList.get(i);
             var section = resident.section();
             var assets = resident.assets();
             if (withinRange != null && !withinRange.test(section)) {

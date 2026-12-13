@@ -122,9 +122,8 @@ final class AngelicaTemplateCapture {
             Matrix4fc textureMatrix) {
         var cached = textureMatrix == null ? templates.get(template) : null;
         if (cached != null && cached.tint() == tint) return cached.geometry();
-        var vertices = LegacyEntityVertices.decodeTemplate(template.data, template.vertexCount, topology, tint,
+        var geometry = LegacyEntityVertices.decodeTemplateGeometry(template.data, template.vertexCount, topology, tint,
                 textureMatrix);
-        var geometry = vertices == null ? null : new CapturedEntityGeometry(vertices, topology);
         if (textureMatrix == null && (cached != null || templates.size() < MAX_TEMPLATE_COPIES)) {
             templates.put(template, new TintedTemplate(tint, geometry));
         }

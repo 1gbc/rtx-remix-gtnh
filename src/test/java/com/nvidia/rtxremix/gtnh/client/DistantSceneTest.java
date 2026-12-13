@@ -14,11 +14,16 @@ class DistantSceneTest {
     }
 
     @Test
-    void landBudgetKeepsCrossingFacesAndSquareCorners() {
-        assertFalse(DistantScene.outsideLand(184, 184, -184, -172, 120));
-        assertFalse(DistantScene.outsideLand(-300, -180, 170, 190, 120));
-        assertTrue(DistantScene.outsideLand(-300, -185, 0, 19, 120));
-        assertTrue(DistantScene.outsideLand(-1, 1, 185, 192, 120));
+    void distanceSortingPrioritizesCloserTilesAndDetectsSwampWaterTint() {
+        assertTrue(DistantScene.tileDistanceSq(64, 64, 64, 64, 0, 0)
+                < DistantScene.tileDistanceSq(512, 512, 64, 64, 0, 0));
+        // Little-endian ABGR: vanilla blue water (#3F76E4) vs swamp murky green (#617B64).
+        int vanillaBlue = ByteBuffer.wrap(new byte[]{0x3f, 0x76, (byte) 0xe4, (byte) 0xff})
+                .order(ByteOrder.LITTLE_ENDIAN).getInt();
+        int swampGreen = ByteBuffer.wrap(new byte[]{0x61, 0x7b, 0x64, (byte) 0xff})
+                .order(ByteOrder.LITTLE_ENDIAN).getInt();
+        assertFalse(DistantScene.isSwampWaterColor(vanillaBlue));
+        assertTrue(DistantScene.isSwampWaterColor(swampGreen));
     }
 
     @Test
@@ -35,21 +40,39 @@ class DistantSceneTest {
     }
 
     @Test
-    void mergedLakeKeepsEveryStripOutsideHostChunks() {
+    void circularClipKeepsDiagonalCornersAndExcludesInterior() {
         var pieces = new java.util.ArrayList<DistantScene.Piece>();
-        DistantScene.clip(pieces, new DistantScene.Piece(0,0,320,0,320),160,160,136);
-        assertEquals(4,pieces.size());
-        assertEquals(320*320 - 272*272,
-                pieces.stream().mapToInt(p -> (p.x1()-p.x0())*(p.z1()-p.z0())).sum());
+        // Square corner at (24..40, 24..40) relative to center (160, 160): distance ~170 > 136 -> kept whole!
+        DistantScene.clip(pieces, new DistantScene.Piece(0, 24, 40, 24, 40), 160, 160, 136);
+        assertEquals(java.util.List.of(new DistantScene.Piece(0, 24, 40, 24, 40)), pieces);
+
+        // Interior tile strictly inside radius 136 (max corner distance = sqrt(80^2 + 80^2) = 113 < 136) -> clipped out!
         pieces.clear();
-        DistantScene.clip(pieces, new DistantScene.Piece(0,24,296,24,296),160,160,136);
+        DistantScene.clip(pieces, new DistantScene.Piece(0, 80, 240, 80, 240), 160, 160, 136);
         assertTrue(pieces.isEmpty());
+
+        // Merged lake covering full 320x320 retains area outside circle of radius 136 (~320^2 - pi*136^2 = 44293).
+        pieces.clear();
+        DistantScene.clip(pieces, new DistantScene.Piece(0, 0, 320, 0, 320), 160, 160, 136);
+        int keptArea = pieces.stream().mapToInt(p -> (p.x1() - p.x0()) * (p.z1() - p.z0())).sum();
+        int expectedCircleHole = (int) Math.round(320.0 * 320.0 - Math.PI * 136.0 * 136.0);
+        assertTrue(Math.abs(keptArea - expectedCircleHole) < 1200,
+                "Expected kept area near " + expectedCircleHole + ", got " + keptArea);
     }
 
     @Test
     void crossingVerticalFaceRetainsItsOrientation() {
         var pieces = new java.util.ArrayList<DistantScene.Piece>();
-        DistantScene.clip(pieces, new DistantScene.Piece(64,100,100,290,320),160,160,136);
-        assertEquals(java.util.List.of(new DistantScene.Piece(64,100,100,296,320)),pieces);
+        // Vertical X-aligned face at x=100 (dx=60 from center 160), z=270..320 (dz=110..160).
+        // Circle boundary at dx=60 is dz = sqrt(136^2 - 60^2) = 122.05 -> z = 282.05.
+        DistantScene.clip(pieces, new DistantScene.Piece(64, 100, 100, 270, 320), 160, 160, 136);
+        assertFalse(pieces.isEmpty());
+        for (var piece : pieces) {
+            assertEquals(64, piece.base());
+            assertEquals(100, piece.x0());
+            assertEquals(100, piece.x1());
+            assertTrue(piece.z0() >= 278 && piece.z1() <= 320);
+        }
+        assertEquals(320, pieces.stream().mapToInt(DistantScene.Piece::z1).max().orElse(0));
     }
 }

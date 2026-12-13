@@ -71,6 +71,7 @@ final class RenderOwnershipProbe {
                 verify(false, true, true, failures);
                 verify(true, true, true, failures);
                 verify(true, true, false, true, failures);
+                verify(true, true, true, true, failures);
                 verifyDepthOnlyAdversarialCases(false, false, failures);
                 verifyDepthOnlyAdversarialCases(true, false, failures);
                 verifyDepthOnlyAdversarialCases(false, true, failures);
@@ -380,13 +381,15 @@ final class RenderOwnershipProbe {
                 }
             }
             if (distant) {
-                // Move the fade interval in front of this miniature water surface.
-                composite.distantFade(0.06f, 0.12f);
-                colors(hostColor, mixedHost);
-                require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
-                        machines, 0, null, true, true, state, false), "DH far water");
-                require(readColor(1) == HOST_BLEND && readColor(9) == HOST_OVERLAY
-                        && Math.abs(readDepth(1) - WATER) < 1e-6f, "DH water %06x overlay %06x depth %f".formatted(readColor(1), readColor(9), readDepth(1)));
+                if (!depthOnly) {
+                    // Move the fade interval in front of this miniature water surface.
+                    composite.distantFade(0.06f, 0.12f);
+                    colors(hostColor, mixedHost);
+                    require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                            machines, 0, null, true, true, state, false), "DH far water");
+                    require(readColor(1) == HOST_BLEND && readColor(9) == HOST_OVERLAY
+                            && Math.abs(readDepth(1) - WATER) < 1e-6f, "DH water %06x overlay %06x depth %f".formatted(readColor(1), readColor(9), readDepth(1)));
+                }
                 int farColor = texture(GL_RGBA8), farDepth = texture(GL_R32F);
                 try {
                     int[] tint = new int[WIDTH];
@@ -396,17 +399,25 @@ final class RenderOwnershipProbe {
                     lod[1] = 0.5f; // 1/6 unit from the camera, matching WATER.
                     lod[2] = 0.2f; // Unrelated surface behind the adjacent pixel.
                     depths(farDepth, lod);
+                    composite.markDistantTerrain(target);
                     composite.distantDepth(farDepth, 0f, 1f / 12f, true);
                     composite.distantColor(farColor);
                     composite.distantLayers(CameraInfoParameterizedEXT.builder().forward(0,-0.28f,0.96f)
                             .right(1,0,0).up(0,0.96f,0.28f).build(), 0.16f, 0, 1, 0, 1);
+                    composite.distantRtx(0f);
+                    colors(hostColor, mixedHost);
+                    require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                            machines, 0, null, true, true, state, false), "DH fallback water transition");
+                    require(readColor(1) != RTX && readColor(1) != HOST_BLEND && readColor(2) == RTX
+                            && readColor(9) == HOST_OVERLAY && Math.abs(readDepth(1) - WATER) < 1e-6f,
+                            "DH fallback blend must preserve unmatched water, overlay and host depth");
                     composite.distantRtx(0.16f);
                     colors(hostColor, mixedHost);
                     require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
-                            machines, 0, null, true, true, state, false), "DH water transition");
-                    require(readColor(1) != RTX && readColor(1) != HOST_BLEND && readColor(2) == RTX
+                            machines, 0, null, true, true, state, false), "DH RTX water seam");
+                    require(readColor(1) == RTX && readColor(2) == RTX
                             && readColor(9) == HOST_OVERLAY && Math.abs(readDepth(1) - WATER) < 1e-6f,
-                            "DH blend must preserve unmatched water, overlay and host depth");
+                            "DH RTX water must stay pure RTX without raster band");
                 } finally {
                     glDeleteTextures(new int[]{farColor, farDepth});
                 }
@@ -1175,6 +1186,101 @@ final class RenderOwnershipProbe {
                     true, true, null, false, direct), "unmatched-size fallback draw");
             require(readColor(0) == HOST_BACKGROUND && Math.abs(readDepth(0) - OPAQUE) < 1e-6f,
                     "lower-resolution primary depth is never broadcast to the whole frame");
+
+            // Verified DEPTH_ONLY terrain under DLSS (reduced-resolution primary depth, full-res RTX color):
+            // outputs full-res RTX color while keeping full-res host depth and preserving held first-person hand.
+            Arrays.fill(host, HOST_BACKGROUND);
+            Arrays.fill(raster, OPAQUE);
+            raster[WIDTH - 1] = 1.0f; // Sky pixel
+            colors(hostColor, host);
+            depths(hostDepth, raster);
+            composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.DEPTH_ONLY);
+            require(composite.checkpointLateRaster(target), "DLSS direct checkpoint");
+            require(composite.checkpointBeforeHand(target), "DLSS hand checkpoint");
+            // Minecraft clears the depth buffer before rendering the first-person hand.
+            Arrays.fill(raster, 1.0f);
+            host[1] = HOST_OVERLAY; // Held sword pixel drawn after before-hand checkpoint
+            raster[1] = 0.25f;
+            colors(hostColor, host);
+            depths(hostDepth, raster);
+            composite.markHandDrawn();
+            reduced[10] = 1.0f; // Sky miss on reduced depth
+            depths(reducedDepth, reduced);
+            require(composite.drawTerrain(target, rayColor, reducedDepth, 0.05f, 256f, false, 0, 0, null,
+                    true, true, null, false, direct), "DLSS direct output with held hand");
+            require(readColor(0) == RTX && Math.abs(readDepth(0) - 1.0f) < 1e-6f,
+                    "DLSS direct output writes full-res RTX color without overwriting host depth");
+            require(readColor(1) == HOST_OVERLAY && Math.abs(readDepth(1) - 0.25f) < 1e-6f,
+                    "DLSS direct output preserves the held first-person hand");
+            require(readColor(WIDTH - 1) == HOST_BACKGROUND,
+                    "DLSS direct output preserves host sky pixels");
+            composite.discardLateRasterCheckpoint();
+
+            // Also verify DLSS direct output without hand keeps exact full-res terrain depth untouched.
+            Arrays.fill(host, HOST_BACKGROUND);
+            Arrays.fill(raster, OPAQUE);
+            raster[WIDTH - 1] = 1.0f;
+            colors(hostColor, host);
+            depths(hostDepth, raster);
+            composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.DEPTH_ONLY);
+            require(composite.checkpointLateRaster(target), "DLSS direct no-hand checkpoint");
+            require(composite.drawTerrain(target, rayColor, reducedDepth, 0.05f, 256f, false, 0, 0, null,
+                    true, true, null, false, direct), "DLSS direct output without hand");
+            require(readColor(0) == RTX && Math.abs(readDepth(0) - OPAQUE) < 1e-6f,
+                    "DLSS direct output writes full-res RTX color and keeps full-res terrain depth");
+            require(readColor(WIDTH - 1) == HOST_BACKGROUND,
+                    "DLSS direct output preserves host sky without hand");
+
+            // Extended Remix far plane (2048m vs host 256m) must trace distant DH mountains at 600m
+            // without breaking near host terrain depth matching or overwriting host depth.
+            int dhColor = texture(GL_RGBA8), dhDepth = texture(GL_R32F);
+            try {
+                float dhNear = 0.05f, hostFar = 256f, remixFar = 2048f;
+                float nearHostDepth = (hostFar - hostFar * dhNear / 40f) / (hostFar - dhNear);
+                float nearRemixDepth = (remixFar - remixFar * dhNear / 40f) / (remixFar - dhNear);
+                float mountainRemixDepth = (remixFar - remixFar * dhNear / 600f) / (remixFar - dhNear);
+                Arrays.fill(host, HOST_BACKGROUND);
+                Arrays.fill(raster, nearHostDepth);
+                raster[WIDTH - 3] = 1.0f; // Distant DH mountain at 600m (beyond host 256m far plane)
+                raster[WIDTH - 1] = 1.0f; // Open sky
+                colors(hostColor, host);
+                depths(hostDepth, raster);
+                composite.markDistantTerrain(target);
+                composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.DEPTH_ONLY);
+                require(composite.checkpointLateRaster(target), "extended far DH checkpoint");
+                int[] lodTint = new int[WIDTH];
+                Arrays.fill(lodTint, HOST_BLEND);
+                colors(dhColor, lodTint);
+                float[] lodD = new float[WIDTH];
+                lodD[WIDTH - 3] = 1f / 600f; // lodViewDepth = 1.0 / (1/600 + 0) = 600m
+                depths(dhDepth, lodD);
+                composite.distantDepth(dhDepth, 0f, 1f, true);
+                composite.distantColor(dhColor);
+                composite.distantLayers(CameraInfoParameterizedEXT.builder().forward(0, 0, 1)
+                        .right(1, 0, 0).up(0, 1, 0).build(), 160f, 0, -0.5f, 1, 0);
+                composite.distantRtx(160f);
+                composite.setRemixFarPlane(remixFar);
+                Arrays.fill(reduced, nearRemixDepth);
+                reduced[9] = mountainRemixDepth; // Maps to pixel WIDTH - 3 (18.5/21 * 11 = 9.69)
+                reduced[10] = 1.0f;              // Maps to pixel WIDTH - 1 (sky)
+                depths(reducedDepth, reduced);
+                require(composite.drawTerrain(target, rayColor, reducedDepth, dhNear, hostFar, false, 0, 0, null,
+                        true, true, null, false, direct), "extended Remix far plane DH direct output");
+                require(readColor(0) == RTX && Math.abs(readDepth(0) - nearHostDepth) < 1e-6f,
+                        "extended Remix far plane keeps near terrain RTX and exact host depth");
+                require(readColor(WIDTH - 3) == RTX,
+                        "distant DH mountain at 600m beyond host far plane stays RTX-lit");
+                require(readColor(WIDTH - 1) == HOST_BACKGROUND,
+                        "open sky stays host sky under extended Remix far plane");
+            } finally {
+                glDeleteTextures(new int[]{dhColor, dhDepth});
+            }
+            composite.discardTerrainPreview();
+            composite.discardLateRasterCheckpoint();
+            Arrays.fill(raster, OPAQUE);
+            Arrays.fill(reduced, 0.4f);
+            depths(reducedDepth, reduced);
+
             // Native resolution. Toggle a color-only animation that rejects the whole-frame proof.
             for (int frame = 0; frame < 32; frame++) {
                 host[1] = HOST_BACKGROUND;
@@ -1457,15 +1563,15 @@ final class RenderOwnershipProbe {
             int reused = mask.renderPhysicalTranslucency(64, 32, camera, List.of(), glass, List.of(), 0, false);
             glGetTextureImage(reused, 0, GL_RG, GL_FLOAT, actual);
             int center = (16 * 64 + 32) * 2;
-            require(reused == physical && mask.reusedTranslucentMasks() == 1 && Arrays.equals(expected, actual),
-                    "static physical mask reuses all depth and classification pixels");
+            require(reused == physical && mask.reusedTranslucentMasks() == 2 && Arrays.equals(expected, actual),
+                    "static physical mask reuses all depth and classification pixels from frame 2 onward");
             require(expected[center] < 1f && expected[center + 1] == 1f, "center starts with stained glass");
 
             glDepthRange(0, 0.5);
             try {
                 mask.renderPhysicalTranslucency(64, 32, camera, List.of(), glass, List.of(), 0, false);
                 glGetTextureImage(physical, 0, GL_RG, GL_FLOAT, actual);
-                require(mask.reusedTranslucentMasks() == 1 && Math.abs(actual[center] * 2f - expected[center]) < 1e-6f,
+                require(mask.reusedTranslucentMasks() == 2 && Math.abs(actual[center] * 2f - expected[center]) < 1e-6f,
                         "changed depth range redraws the physical mask");
             } finally {
                 glDepthRange(0, 1);
@@ -1476,14 +1582,14 @@ final class RenderOwnershipProbe {
             glass = List.of(new TerrainScene.DepthGeometry(buffer, 6, 0, 0, 0));
             mask.renderPhysicalTranslucency(64, 32, camera, List.of(), glass, List.of(), 0, false);
             glGetTextureImage(physical, 0, GL_RG, GL_FLOAT, actual);
-            require(mask.reusedTranslucentMasks() == 1 && actual[center] < expected[center],
+            require(mask.reusedTranslucentMasks() == 2 && actual[center] < expected[center],
                     "replacement geometry with the same buffer name redraws the mask");
             float movedMeshDepth = actual[center];
 
             camera.update(view, projection, 0, 0, 2);
             mask.renderPhysicalTranslucency(64, 32, camera, List.of(), glass, List.of(), 0, false);
             glGetTextureImage(physical, 0, GL_RG, GL_FLOAT, actual);
-            require(mask.reusedTranslucentMasks() == 1 && actual[center] > movedMeshDepth,
+            require(mask.reusedTranslucentMasks() == 2 && actual[center] > movedMeshDepth,
                     "camera translation redraws even when its projection matrix is unchanged");
 
             try (var stack = stackPush()) {
@@ -1492,17 +1598,17 @@ final class RenderOwnershipProbe {
                     glClearTexImage(preview, 0, GL_DEPTH_COMPONENT, GL_FLOAT, new float[] {background});
                     int clear = mask.renderPhysicalTranslucency(64, 32, camera, List.of(), List.of(), glass, preview, false);
                     glGetTextureSubImage(clear, 0, 32, 16, 0, 1, 1, 1, GL_RGBA, GL_FLOAT, rgba);
-                    require(rgba.get(1) == 2f && rgba.get(2) == background && mask.reusedTranslucentMasks() == 1,
+                    require(rgba.get(1) == 2f && rgba.get(2) == background && mask.reusedTranslucentMasks() == 2,
                             "clear glass always samples the current host depth, even when its texture name is unchanged");
                 }
             }
             int water = mask.renderWater(64, 32, camera, glass, true);
             for (int i = 0; i < 2; i++) require(mask.renderWater(64, 32, camera, glass, true) == water,
                     "stationary water reuses the depth-only texture");
-            require(mask.reusedTranslucentMasks() == 2, "water-only mask also reuses one draw");
+            require(mask.reusedTranslucentMasks() == 4, "water-only mask also reuses immediately on stationary frames");
             int resized = mask.renderWater(32, 16, camera, glass, true);
             require(glGetTextureLevelParameteri(resized, 0, GL_TEXTURE_WIDTH) == 32
-                    && mask.reusedTranslucentMasks() == 2, "viewport resize invalidates the cache");
+                    && mask.reusedTranslucentMasks() == 4, "viewport resize invalidates the cache");
             require(glGetError() == GL_NO_ERROR, "translucent mask cache OpenGL state");
         } finally {
             glDeleteTextures(preview);
@@ -1538,13 +1644,43 @@ final class RenderOwnershipProbe {
             glGetTextureImage(batchedDepth, 0, GL_DEPTH_COMPONENT, GL_FLOAT, result);
             require(Arrays.equals(plain, result), "batched shape depth equals individual draws");
             require(plain[WIDTH / 2] < 0.3f && plain[2] < 0.2f, "fixture covers separate depths and the six-vertex draw");
-            require(reference.savedShapeDraws() == 0 && batched.savedShapeDraws() == 65,
-                    "70 shapes are drawn in five calls, including the changed range");
+            require(reference.savedShapeDraws() == 0 && batched.savedShapeDraws() == 66,
+                    "70 interleaved shapes are grouped and drawn in four calls (32 + 32 + 5 + 1)");
             require(glGetError() == GL_NO_ERROR, "batched shape mask OpenGL errors");
+
+            // Also verify heavily interleaved multi-part models ([A, B, C] x 10 = 30 draws -> 3 instanced calls).
+            int bufferB = glCreateBuffers();
+            int bufferC = glCreateBuffers();
+            try {
+                glNamedBufferStorage(bufferB, new float[] {
+                        -0.18f, -1f, 0f, 0.18f, -1f, 0f, 0f, 1f, 0f
+                }, 0);
+                glNamedBufferStorage(bufferC, new float[] {
+                        -0.15f, -1f, 0f, 0.15f, -1f, 0f, 0f, 1f, 0f
+                }, 0);
+                var interleaved = new GeometryDepthMask.ShapeBatch();
+                for (int i = 0; i < 10; i++) {
+                    float x = (i - 4.5f) * 0.18f;
+                    interleaved.add(mesh, bufferC, 3, matrix.translation(x, 0, 0.6f - i * 0.05f));
+                    interleaved.add(mesh, buffer, 3, matrix.translation(x + 0.02f, 0, 0.55f - i * 0.05f));
+                    interleaved.add(mesh, bufferB, 3, matrix.translation(x - 0.02f, 0, 0.50f - i * 0.05f));
+                }
+                long beforeSaved = batched.savedShapeDraws();
+                int plainInterleaved = reference.renderShapes(WIDTH, 1, null, List.of(), false, interleaved);
+                int groupedInterleaved = batched.renderShapes(WIDTH, 1, null, List.of(), false, interleaved);
+                glGetTextureImage(plainInterleaved, 0, GL_DEPTH_COMPONENT, GL_FLOAT, plain);
+                glGetTextureImage(groupedInterleaved, 0, GL_DEPTH_COMPONENT, GL_FLOAT, result);
+                require(Arrays.equals(plain, result), "grouped multi-buffer shape depth equals individual draws");
+                require(batched.savedShapeDraws() - beforeSaved == 27,
+                        "30 interleaved 3-part shapes collapse into 3 instanced calls (saving 27 draws)");
+            } finally {
+                glDeleteBuffers(bufferB);
+                glDeleteBuffers(bufferC);
+            }
         } finally {
             glDeleteBuffers(buffer);
         }
-        System.out.println("Batched shape masks: exact depth match with 5 draw calls instead of 70");
+        System.out.println("Batched shape masks: exact depth match with grouped instancing (4/70 and 3/30 draw calls)");
     }
 
     private static void verifyTerrainColorOwnership() {
@@ -1781,15 +1917,15 @@ final class RenderOwnershipProbe {
                 colors(hostColor, host);
                 require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
                         0, 0, null, false, true, null, false), "independent DH color");
-                require(readColor(11) != RTX && readColor(11) != HOST_BLEND
+                require(readColor(11) == RTX
                         && readColor(12) == HOST_OVERLAY && readDepth(11) == 1f,
-                        "DH transition retains ray lighting, overlays and depth");
+                        "traced DH land uses full RTX lighting while preserving overlays and depth");
                 composite.distantLayers(CameraInfoParameterizedEXT.builder()
                         .forward(0, 0, 1).right(1, 0, 0).up(0, 1, 0).build(), 48f, 0f, 1f, 0f, 1f);
                 colors(hostColor, host);
                 require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
-                        0, 0, null, false, true, null, false) && readColor(11) == HOST_BLEND
-                        && readColor(12) == HOST_OVERLAY, "beyond the land apron, budget cannot change color");
+                        0, 0, null, false, true, null, false) && readColor(11) == RTX
+                        && readColor(12) == HOST_OVERLAY, "traced far DH land retains full RTX color");
                 Arrays.fill(grazingDepth, 7.539045f / 85f - 0.0052059665f);
                 depths(lowResolutionDepth, grazingDepth);
                 colors(hostColor, host);

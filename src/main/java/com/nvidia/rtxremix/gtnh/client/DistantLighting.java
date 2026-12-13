@@ -178,12 +178,28 @@ public final class DistantLighting {
                     fragColor.rgb = min(base * 1.35, vec3(1.0));
                     return;
                 }
+                float night = 1.0 - day;
+                float moonDiffuse = max(dot(normal, -light), 0.0) * night * (0.4 + 0.6 * remixSun.w);
                 diffuse *= day * remixSun.w;
-                vec3 ambient = mix(vec3(0.56,0.66,0.84),vec3(0.68,0.72,0.78),day);
-                vec3 tint = ambient + warm * diffuse * 0.57;
-                float luma = dot(base,vec3(0.2126,0.7152,0.0722));
-                vec3 lit = mix(base,vec3(luma),0.16) * tint + horizon * 0.035;
-                fragColor.rgb = mix(base,lit,exposure);
+                // Sample the live RTX sky dome for hemisphere ambient so any fallback LOD
+                // beyond the ray-tracing range matches RTX daylight and moonlight exposure.
+                vec3 skyAmbient = mix(vec3(0.09,0.12,0.19), vec3(0.42,0.50,0.62), day);
+                if (remixHasDome) {
+                    const float pi = 3.14159265;
+                    float height = float(textureSize(remixDome, 0).y);
+                    vec3 hemi = normalize(vec3(normal.x * 0.55, max(0.28, normal.y * 0.65 + 0.45), normal.z * 0.55));
+                    vec2 coord = vec2((atan(hemi.z,-hemi.x) + 0.5*pi) / (2.0*pi),
+                                      acos(clamp(hemi.y,0.0,1.0)) * (height-1.0) / (height*pi));
+                    vec3 dome = max(textureLod(remixDome, coord, 0.0).rgb, vec3(0.0));
+                    skyAmbient = mix(skyAmbient, max(dome * 0.62, vec3(0.07, 0.09, 0.14) * night), 0.85);
+                }
+                vec3 albedo = pow(max(base, vec3(0.0)), vec3(2.2));
+                vec3 sunIrradiance = pow(warm, vec3(2.2)) * (diffuse * 1.65)
+                                   + vec3(0.14, 0.18, 0.28) * moonDiffuse;
+                vec3 bounce = skyAmbient * (0.65 + 0.35 * max(normal.y, 0.0));
+                vec3 hdr = albedo * (bounce + sunIrradiance);
+                vec3 lit = pow(max(hdr / (0.65 + hdr), vec3(0.0)), vec3(1.0 / 2.2));
+                fragColor.rgb = mix(base, lit, exposure);
             }
             """;
 }

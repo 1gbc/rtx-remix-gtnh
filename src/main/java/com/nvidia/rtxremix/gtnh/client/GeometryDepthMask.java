@@ -125,6 +125,7 @@ final class GeometryDepthMask implements AutoCloseable {
             hasSections = hasVisibleSection(camera, sections);
         }
         if (!hasSections && models.isEmpty()) return 0;
+        if (batchShapeDraws && models.count >= MIN_SHAPE_INSTANCES) models.groupByGeometry();
         boolean cacheable = REUSE_SHAPE_MASKS && !forgeExpansion && !hasSections && standardShapeDepthState();
         if (cacheable && width == frameWidth && height == frameHeight && cachedShapes.matches(models)) {
             reusedShapeMasks++;
@@ -239,6 +240,39 @@ final class GeometryDepthMask implements AutoCloseable {
             }
         }
 
+        /** Groups interleaved entity/chest parts by (buffer, vertices) to maximize instanced draws. */
+        void groupByGeometry() {
+            // Skip sorting when already grouped (common fast path for single-mesh batches).
+            boolean needsGroup = false;
+            for (int i = 1; i < count; i++) {
+                var current = draws.get(i);
+                var prev = draws.get(i - 1);
+                if (current.buffer < prev.buffer
+                        || (current.buffer == prev.buffer && current.vertices < prev.vertices)) {
+                    needsGroup = true;
+                    break;
+                }
+            }
+            if (!needsGroup) return;
+            if (count > 64) {
+                draws.subList(0, count).sort(ShapeDraw::compareGeometry);
+                return;
+            }
+            // Insertion sort is zero-allocation and O(n) for small or nearly-sorted batches.
+            for (int i = 1; i < count; i++) {
+                var key = draws.get(i);
+                int j = i - 1;
+                while (j >= 0) {
+                    var other = draws.get(j);
+                    if (other.buffer < key.buffer
+                            || (other.buffer == key.buffer && other.vertices <= key.vertices)) break;
+                    draws.set(j + 1, other);
+                    j--;
+                }
+                draws.set(j + 1, key);
+            }
+        }
+
         boolean matches(ShapeBatch other) {
             if (count != other.count) return false;
             for (int i = 0; i < count; i++) {
@@ -259,6 +293,11 @@ final class GeometryDepthMask implements AutoCloseable {
             private boolean sharesGeometry(ShapeDraw other) {
                 return buffer == other.buffer && vertices == other.vertices;
             }
+
+            private static int compareGeometry(ShapeDraw a, ShapeDraw b) {
+                int cmp = Integer.compare(a.buffer, b.buffer);
+                return cmp != 0 ? cmp : Integer.compare(a.vertices, b.vertices);
+            }
         }
     }
 
@@ -272,7 +311,9 @@ final class GeometryDepthMask implements AutoCloseable {
         int mask = render(frameWidth, frameHeight, camera, geometry, forgeExpansion);
         if (mask != 0 && reuseTranslucentMasks) {
             cachedTranslucency.recordView(camera);
-            if (cacheable) cachedTranslucency.save(mask, geometry, List.of(), forgeExpansion, SurfaceMode.DEPTH_ONLY);
+            if (cacheable || (width == frameWidth && height == frameHeight && standardTranslucentDepthState())) {
+                cachedTranslucency.save(mask, geometry, List.of(), forgeExpansion, SurfaceMode.DEPTH_ONLY);
+            }
         }
         return mask;
     }
@@ -308,7 +349,9 @@ final class GeometryDepthMask implements AutoCloseable {
         });
         if (staticGeometry) {
             cachedTranslucency.recordView(camera);
-            if (cacheable) cachedTranslucency.save(mask, water, glass, forgeExpansion, mode);
+            if (mask != 0 && (cacheable || (width == frameWidth && height == frameHeight && standardTranslucentDepthState()))) {
+                cachedTranslucency.save(mask, water, glass, forgeExpansion, mode);
+            }
         }
         return mask;
     }
@@ -356,6 +399,8 @@ final class GeometryDepthMask implements AutoCloseable {
                 boolean forgeExpansion, SurfaceMode mode) {
             this.forgeExpansion = forgeExpansion;
             this.mode = mode;
+            this.water.clear();
+            this.glass.clear();
             if (water != null) for (var mesh : water) this.water.add(mesh);
             if (glass != null) for (var mesh : glass) this.glass.add(mesh);
             this.texture = texture;

@@ -11,6 +11,7 @@ import com.nvidia.rtxremix.core.RemixMaterialStore.Material;
 import com.nvidia.rtxremix.core.RemixMeshStore.Mesh;
 import com.nvidia.rtxremix.core.RendererScene;
 import com.nvidia.rtxremix.core.SceneCamera;
+import net.minecraft.world.World;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -20,9 +21,12 @@ import java.util.List;
 
 /** Native Remix draws for the visible DH buffers. Leave unmatched/over-budget surfaces to DH. */
 final class DistantScene {
-    private static final int MAX_QUADS = 240_000;
-    // Beyond this apron the composite has already converged to DH lighting.
-    private static final int LAND_APRON = 64;
+    static final int DEFAULT_MAX_QUADS = 2_000_000;
+    private static final int MAX_QUADS = Math.max(64_000, Math.min(4_000_000,
+            Integer.getInteger("rtxremix.gtnh.dhMaxQuads", DEFAULT_MAX_QUADS)));
+    private static final int UPLOAD_BUDGET_PER_FRAME = 64_000;
+    private static final int CIRCLE_CLIP_STEP = 8;
+    private static final double[] WATER_PROBE_SCALES = {1.0, 0.75, 0.5};
     private static final int[][] NORMAL = {{0,-1,0},{0,1,0},{0,0,-1},{0,0,1},{-1,0,0},{1,0,0}};
     private final RendererScene scene;
     private final MeshUploader uploader;
@@ -31,6 +35,7 @@ final class DistantScene {
     private final List<Tile> visible = new ArrayList<>();
     private Material ground;
     private int frame, resident, logged;
+    private int lastOriginX = Integer.MIN_VALUE, lastOriginZ = Integer.MIN_VALUE;
     private boolean failed;
 
     private static final class Tile {
@@ -56,6 +61,7 @@ final class DistantScene {
     void begin() {
         frame++;
         visible.clear();
+        if ((frame & 3) != 0) return;
         var iterator = cache.values().iterator();
         while (iterator.hasNext()) {
             Tile tile = iterator.next();
@@ -83,7 +89,14 @@ final class DistantScene {
         cache.clear();
         visible.clear();
         resident = logged = 0;
+        lastOriginX = lastOriginZ = Integer.MIN_VALUE;
         failed = false;
+    }
+
+    void hideAll() {
+        for (Tile tile : cache.values()) {
+            if (tile.mesh != null && tile.mesh.available()) tile.mesh.hide();
+        }
     }
 
     private void release(Tile tile) {
@@ -96,81 +109,171 @@ final class DistantScene {
         tile.radius = 0;
     }
 
-    boolean draw(SceneCamera camera, int chunks, TerrainScene terrain) {
+    static long tileDistanceSq(int tileX, int tileZ, int maxX, int maxZ, int cx, int cz) {
+        long dx = (tileX + (maxX > 0 ? maxX / 2L : 32L)) - cx;
+        long dz = (tileZ + (maxZ > 0 ? maxZ / 2L : 32L)) - cz;
+        return dx * dx + dz * dz;
+    }
+
+    private static boolean needsRebuild(Tile tile, int cx, int cz, int radius) {
+        return tile.required > 0 || tile.radius != radius
+                || ((tile.clipX != cx || tile.clipZ != cz) && !sameClip(tile, cx, cz));
+    }
+
+    boolean draw(SceneCamera camera, int chunks, TerrainScene terrain, World world) {
         if (failed || visible.isEmpty()) return false;
         int cx = ((int)Math.floor(camera.eyeX()) >> 4) * 16 + 8;
         int cz = ((int)Math.floor(camera.eyeZ()) >> 4) * 16 + 8;
-        int radius = chunks * 16 + 8;
+        int radius = Math.max(16, chunks * 16);
+        boolean anyRebuild = false;
+        for (int i = 0, n = visible.size(); i < n; i++) {
+            Tile tile = visible.get(i);
+            if (needsRebuild(tile, cx, cz, radius)
+                    && !(tile.required > 0 && tile.clipX == cx && tile.clipZ == cz && tile.radius == radius
+                            && resident + tile.required > MAX_QUADS)) {
+                anyRebuild = true;
+                break;
+            }
+        }
+        if (anyRebuild) {
+            visible.sort((a, b) -> Long.compare(
+                    tileDistanceSq(a.x, a.z, a.maxX, a.maxZ, cx, cz),
+                    tileDistanceSq(b.x, b.z, b.maxX, b.maxZ, cx, cz)));
+        }
+        int originX = camera.originX(), originZ = camera.originZ();
+        if (originX != lastOriginX || originZ != lastOriginZ) {
+            for (Tile tile : cache.values()) {
+                if (tile.seen != frame && tile.mesh != null && tile.mesh.available()) tile.mesh.hide();
+            }
+            lastOriginX = originX;
+            lastOriginZ = originZ;
+        }
         int uploaded = 0, drawn = 0, wet = 0;
         try {
-            for (Tile tile : visible) {
+            for (int i = 0, n = visible.size(); i < n; i++) {
+                Tile tile = visible.get(i);
                 if (tile.required > 0 && tile.clipX == cx && tile.clipZ == cz && tile.radius == radius
                         && resident + tile.required > MAX_QUADS) continue;
-                if (tile.required > 0 || tile.radius != radius || ((tile.clipX != cx || tile.clipZ != cz)
-                        && !sameClip(tile, cx, cz))) {
+                if (needsRebuild(tile, cx, cz, radius)) {
                     release(tile);
-                    if (uploaded >= 16000 || !scene.terrain().hasUploadBudget()) continue;
-                    build(tile, cx, cz, radius, terrain);
+                    if (uploaded >= UPLOAD_BUDGET_PER_FRAME || !scene.terrain().hasUploadBudget()) continue;
+                    build(tile, cx, cz, radius, terrain, world);
                     uploaded += tile.data.length / 64;
                 }
                 if (tile.mesh == null || !tile.mesh.available()) continue;
-                placement.setTranslation(tile.x - camera.originX(), tile.y, tile.z - camera.originZ());
-                tile.mesh.draw(placement, InstanceCategoryBit.IGNORE_BAKED_LIGHTING, terrain.distantBlend());
+                placement.setTranslation(tile.x - originX, tile.y, tile.z - originZ);
+                tile.mesh.show(placement, InstanceCategoryBit.IGNORE_BAKED_LIGHTING, terrain.distantBlend(),
+                        originX, originZ);
                 drawn += tile.quads;
                 wet += tile.wet;
             }
             if (drawn > 0 && (logged == 0 || frame % 600 == 0)) {
                 logged++;
-                RemixClient.LOG.info("RTX Remix DH native draw: {} quads ({} water), {} visible buffers, far={}",
-                        drawn, wet, visible.size(), camera.parameters().farPlane);
+                RemixClient.LOG.info("RTX Remix DH native draw: {} quads ({} water), {} visible buffers",
+                        drawn, wet, visible.size());
             }
         } catch (RuntimeException | LinkageError error) {
             failed = true;
+            hideAll();
             RemixClient.LOG.warn("RTX Remix DH mesh submission disabled for this world", error);
         }
         return drawn > 0;
     }
 
     private static boolean exterior(Tile t, int x, int z, int r) {
-        return t.x > x+r || t.x+t.maxX < x-r || t.z > z+r || t.z+t.maxZ < z-r;
-    }
-
-    private static boolean inside(Tile t, int x, int z, int r) {
-        return t.x >= x-r && t.x+t.maxX <= x+r && t.z >= z-r && t.z+t.maxZ <= z+r;
+        long nearDx = x < t.x ? t.x - x : (x > t.x + t.maxX ? x - (t.x + t.maxX) : 0);
+        long nearDz = z < t.z ? t.z - z : (z > t.z + t.maxZ ? z - (t.z + t.maxZ) : 0);
+        return nearDx * nearDx + nearDz * nearDz >= (long) r * r;
     }
 
     private static boolean sameClip(Tile t, int x, int z) {
-        int r = t.radius, outer = r + LAND_APRON;
-        if (!exterior(t,x,z,r) || !exterior(t,t.clipX,t.clipZ,r)) return false;
-        return (inside(t,x,z,outer) && inside(t,t.clipX,t.clipZ,outer))
-                || (exterior(t,x,z,outer) && exterior(t,t.clipX,t.clipZ,outer));
+        return exterior(t, x, z, t.radius) && exterior(t, t.clipX, t.clipZ, t.radius);
     }
 
     record Piece(int base, int x0, int x1, int z0, int z1) {}
 
-    static boolean outsideLand(int x0, int x1, int z0, int z1, int radius) {
-        int outer = radius + LAND_APRON;
-        return x0 > outer || x1 < -outer || z0 > outer || z1 < -outer;
+    // DH merges coplanar faces. Cut out only the cylindrical hole owned by host chunks
+    // so diagonal corners outside Angelica's circular render distance stay ray-traced.
+    static void clip(List<Piece> out, Piece p, int x, int z, int r) {
+        clipCircle(out, p.base, p.x0, p.x1, p.z0, p.z1, x, z, (long) r * r);
     }
 
-    // DH merges coplanar faces. Cut out only the part owned by the host chunk square.
-    static void clip(List<Piece> out, Piece p, int x, int z, int r) {
-        int left = x-r, right = x+r, back = z-r, front = z+r;
-        if (p.x1 <= left || p.x0 >= right || p.z1 <= back || p.z0 >= front) {
-            out.add(p);
+    private static void clipCircle(List<Piece> out, int base, int x0, int x1, int z0, int z1, int cx, int cz, long rSq) {
+        long nearDx = cx < x0 ? x0 - cx : (cx > x1 ? cx - x1 : 0);
+        long nearDz = cz < z0 ? z0 - cz : (cz > z1 ? cz - z1 : 0);
+        if (nearDx * nearDx + nearDz * nearDz >= rSq) {
+            out.add(new Piece(base, x0, x1, z0, z1));
             return;
         }
-        if (p.x0 < left) out.add(new Piece(p.base,p.x0,left,p.z0,p.z1));
-        if (p.x1 > right) out.add(new Piece(p.base,right,p.x1,p.z0,p.z1));
-        int lo = Math.max(left,p.x0), hi = Math.min(right,p.x1);
-        if (p.z0 < back) out.add(new Piece(p.base,lo,hi,p.z0,back));
-        if (p.z1 > front) out.add(new Piece(p.base,lo,hi,front,p.z1));
+        long farDx = Math.max(Math.abs((long) x0 - cx), Math.abs((long) x1 - cx));
+        long farDz = Math.max(Math.abs((long) z0 - cz), Math.abs((long) z1 - cz));
+        if (farDx * farDx + farDz * farDz <= rSq) return;
+        int dx = x1 - x0, dz = z1 - z0;
+        if (dx <= CIRCLE_CLIP_STEP && dz <= CIRCLE_CLIP_STEP) {
+            long mx = (long) x0 + x1 - 2L * cx;
+            long mz = (long) z0 + z1 - 2L * cz;
+            if (mx * mx + mz * mz >= 4L * rSq) out.add(new Piece(base, x0, x1, z0, z1));
+            return;
+        }
+        if (dx >= dz) {
+            int mid = (x0 + x1) >>> 1;
+            clipCircle(out, base, x0, mid, z0, z1, cx, cz, rSq);
+            clipCircle(out, base, mid, x1, z0, z1, cx, cz, rSq);
+        } else {
+            int mid = (z0 + z1) >>> 1;
+            clipCircle(out, base, x0, x1, z0, mid, cx, cz, rSq);
+            clipCircle(out, base, x0, x1, mid, z1, cx, cz, rSq);
+        }
     }
 
-    private void build(Tile tile, int cx, int cz, int radius, TerrainScene terrain) {
+    static boolean isSwampWaterColor(int abgr) {
+        int r = abgr & 255;
+        int g = (abgr >>> 8) & 255;
+        int b = (abgr >>> 16) & 255;
+        return g >= b + 6 && r * 3 >= b * 2;
+    }
+
+    private static boolean chunkLoaded(World world, int wx, int wz) {
+        var provider = world.getChunkProvider();
+        return provider != null && provider.chunkExists(wx >> 4, wz >> 4);
+    }
+
+    private static TerrainScene.Layer waterLayer(int abgr, World world, int wx, int wz, int cx, int cz, int radius) {
+        if (world != null && chunkLoaded(world, wx, wz)) {
+            return TerrainScene.waterLayer(world.getBiomeGenForCoords(wx, wz));
+        }
+        if (isSwampWaterColor(abgr)) return TerrainScene.Layer.WATER_SWAMP;
+        if (world != null) {
+            double dx = wx - cx;
+            double dz = wz - cz;
+            double dist = Math.hypot(dx, dz);
+            if (dist > 1.0) {
+                double nx = dx / dist, nz = dz / dist;
+                for (double scale : WATER_PROBE_SCALES) {
+                    double probe = radius * scale;
+                    if (probe >= dist) continue;
+                    int sx = cx + (int) Math.round(nx * probe);
+                    int sz = cz + (int) Math.round(nz * probe);
+                    if (chunkLoaded(world, sx, sz)) {
+                        return TerrainScene.waterLayer(world.getBiomeGenForCoords(sx, sz));
+                    }
+                }
+            }
+            if (chunkLoaded(world, cx, cz)) {
+                return TerrainScene.waterLayer(world.getBiomeGenForCoords(cx, cz));
+            }
+        }
+        return TerrainScene.Layer.WATER;
+    }
+
+    private void build(Tile tile, int cx, int cz, int radius, TerrainScene terrain, World world) {
         var data = ByteBuffer.wrap(tile.data).order(ByteOrder.LITTLE_ENDIAN);
         var land = new ArrayList<Piece>();
         var lake = new ArrayList<Piece>();
+        var coldLake = new ArrayList<Piece>();
+        var swampLake = new ArrayList<Piece>();
+        int lastWaterChunkX = Integer.MIN_VALUE, lastWaterChunkZ = Integer.MIN_VALUE;
+        TerrainScene.Layer lastWaterLayer = TerrainScene.Layer.WATER;
         for (int i=0; i<tile.data.length; i+=64) {
             if ((data.get(i+13) & 255) >= NORMAL.length) continue;
             boolean wet = (data.get(i+12) & 255) == 12;
@@ -184,11 +287,31 @@ final class DistantScene {
             }
             tile.maxX = Math.max(tile.maxX,x1);
             tile.maxZ = Math.max(tile.maxZ,z1);
-            // Keep complete intersecting faces so no artificial wall appears at the outer edge.
-            if (!wet && outsideLand(tile.x+x0-cx, tile.x+x1-cx, tile.z+z0-cz, tile.z+z1-cz, radius)) continue;
-            clip(wet ? lake : land, new Piece(i,x0,x1,z0,z1), cx-tile.x, cz-tile.z, radius);
+            List<Piece> target = land;
+            if (wet) {
+                int wx = tile.x + ((x0 + x1) >>> 1);
+                int wz = tile.z + ((z0 + z1) >>> 1);
+                int abgr = data.getInt(i + 8);
+                TerrainScene.Layer layer;
+                if (isSwampWaterColor(abgr)) {
+                    layer = TerrainScene.Layer.WATER_SWAMP;
+                } else {
+                    int wcx = wx >> 4, wcz = wz >> 4;
+                    if (wcx == lastWaterChunkX && wcz == lastWaterChunkZ) {
+                        layer = lastWaterLayer;
+                    } else {
+                        layer = waterLayer(abgr, world, wx, wz, cx, cz, radius);
+                        lastWaterChunkX = wcx;
+                        lastWaterChunkZ = wcz;
+                        lastWaterLayer = layer;
+                    }
+                }
+                target = layer == TerrainScene.Layer.WATER_COLD ? coldLake
+                        : layer == TerrainScene.Layer.WATER_SWAMP ? swampLake : lake;
+            }
+            clip(target, new Piece(i,x0,x1,z0,z1), cx-tile.x, cz-tile.z, radius);
         }
-        int solid = land.size(), liquid = lake.size();
+        int solid = land.size(), liquid = lake.size() + coldLake.size() + swampLake.size();
         // Don't repeatedly rebuild the first over-budget buffer and starve smaller
         // tiles (notably water) later in the DH draw order.
         tile.required = resident + solid + liquid > MAX_QUADS ? solid + liquid : 0;
@@ -200,9 +323,11 @@ final class DistantScene {
         }
         if (solid + liquid > 0) {
             if (ground == null) ground = material(0x44484c4f440001L, 1,1,1,0.90f);
-            var surfaces = new ArrayList<MeshUploader.Source>(2);
+            var surfaces = new ArrayList<MeshUploader.Source>(4);
             if (solid > 0) surfaces.add(surface(data,land,ground,null));
-            if (liquid > 0) surfaces.add(surface(data,lake,terrain.distantWater(),tile));
+            if (!lake.isEmpty()) surfaces.add(surface(data,lake,terrain.distantWater(TerrainScene.Layer.WATER),tile));
+            if (!coldLake.isEmpty()) surfaces.add(surface(data,coldLake,terrain.distantWater(TerrainScene.Layer.WATER_COLD),tile));
+            if (!swampLake.isEmpty()) surfaces.add(surface(data,swampLake,terrain.distantWater(TerrainScene.Layer.WATER_SWAMP),tile));
             tile.mesh = uploader.upload(scene.terrain(), surfaces, MeshUploader.DepthWinding.REVERSED, null).mesh();
             tile.wet = liquid;
             tile.quads = solid + liquid;
@@ -239,7 +364,7 @@ final class DistantScene {
                     }
                     v.position[0] = Math.max(p.x0, Math.min(p.x1, v.position[0]));
                     v.position[2] = Math.max(p.z0, Math.min(p.z1, v.position[2]));
-                    if (water != null && normal[1] == 1) v.position[1] -= 1f / 9f;
+                    if (water != null && normal[1] == 1) v.position[1] -= 1f / 9f + 0.02f;
                     v.color = water != null ? -1 : opaqueArgb(data.getInt(i+8));
                     v.writeTo(out);
                 }

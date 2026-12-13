@@ -85,6 +85,22 @@ class LegacyEntityVerticesTest {
                 new Matrix4f().translation(Float.POSITIVE_INFINITY, 0f, 0f)));
     }
 
+    @Test
+    void decodeGeometryMatchesDecodeAndFallsBackToFaceNormalWhenPackedNormalIsZero() {
+        int[] raw = quad();
+        // Zero out packed normal on vertex 1 only; other vertices keep packed (0, -1, 0).
+        raw[8 + 6] = 0;
+        var buffer = LegacyEntityVertices.decode(raw, raw.length, true, true, Topology.QUADS, -1);
+        assertNotNull(buffer);
+        assertEquals(-1.0f, buffer.getFloat(16));
+        assertEquals(1.0f, buffer.getFloat(HardcodedVertex.STRIDE + 20));
+        assertEquals(-1.0f, buffer.getFloat(2 * HardcodedVertex.STRIDE + 16));
+
+        var adopted = LegacyEntityVertices.decodeGeometry(raw, raw.length, true, true, Topology.QUADS, -1);
+        assertNotNull(adopted);
+        assertEquals(new com.nvidia.rtxremix.core.CapturedEntityGeometry(buffer, Topology.QUADS), adopted);
+    }
+
     private static int[] quad() {
         int[] raw = new int[32];
         for (int vertex = 0; vertex < 4; vertex++) {

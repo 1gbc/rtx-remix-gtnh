@@ -36,6 +36,20 @@ class PackCompatibilityTest {
     }
 
     @Test
+    void nativePresentDefaultsOnWhenHookAndBorderlessAreReadyAndRespectsExplicitOff() {
+        assertTrue(RemixSession.shouldRequestNativePresent(null));
+        assertTrue(RemixSession.shouldRequestNativePresent(""));
+        assertTrue(RemixSession.shouldRequestNativePresent("true"));
+        assertFalse(RemixSession.shouldRequestNativePresent("false"));
+
+        assertTrue(RemixSession.shouldUseNativePresent(null, true, true));
+        assertFalse(RemixSession.shouldUseNativePresent(null, true, false));
+        assertFalse(RemixSession.shouldUseNativePresent(null, false, true));
+        assertFalse(RemixSession.shouldUseNativePresent("false", true, true));
+        assertTrue(RemixSession.shouldUseNativePresent("true", true, true));
+    }
+
+    @Test
     void resolvesAngelica2243And2246WeatherInstancingLayoutsAtRuntime() {
         var legacy = RemixWeather.InstancedWeatherLayout.resolve(LegacyAttribs.class, LegacyParams.class);
         assertEquals(48, legacy.stride);

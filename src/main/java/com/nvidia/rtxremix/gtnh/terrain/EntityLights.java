@@ -92,25 +92,28 @@ final class EntityLights {
                 selected.put(flash, place(flash.position(), spectrum, camera, 0.25f));
             }
         }
+        if (selected.isEmpty() && active.size() == 0) return;
         active.reconcile(selected);
         active.drawAll();
     }
 
     private void collect(Entity entity, Minecraft game, SceneCamera camera, float tickDelta, AtlasMaterials atlas) {
         if (entity.isDead || entity.worldObj != game.theWorld) return;
-        var base = new Point(
-                interpolate(entity.lastTickPosX, entity.posX, tickDelta),
-                interpolate(entity.lastTickPosY, entity.posY, tickDelta) + entity.boundingBox.minY - entity.posY,
-                interpolate(entity.lastTickPosZ, entity.posZ, tickDelta));
-        double distance = base.distanceSquared(camera);
+        double bx = interpolate(entity.lastTickPosX, entity.posX, tickDelta);
+        double by = interpolate(entity.lastTickPosY, entity.posY, tickDelta) + entity.boundingBox.minY - entity.posY;
+        double bz = interpolate(entity.lastTickPosZ, entity.posZ, tickDelta);
+        double dx = bx - camera.eyeX(), dy = by - camera.eyeY(), dz = bz - camera.eyeZ();
+        double distance = dx * dx + dy * dy + dz * dz;
         if (distance > ENTITY_RANGE_SQUARED) return;
 
+        Point base = null;
         if (entity instanceof EntityLivingBase living) {
             var held = itemLight(living.getHeldItem(), atlas);
             if (held != null) {
                 var key = new Key(entity.getEntityId(), Slot.HELD);
                 boolean firstPerson = living == game.thePlayer && living == game.renderViewEntity
                         && game.gameSettings.thirdPersonView == 0;
+                if (!firstPerson) base = new Point(bx, by, bz);
                 var point = firstPerson ? firstPersonHand(game.theWorld, camera, held.radius())
                         : worldHand(living, base, tickDelta);
                 var placement = place(point, held, camera, firstPerson ? 0f : 0.3f);
@@ -136,7 +139,7 @@ final class EntityLights {
         if (body == null && entity.isBurning()) body = FLAME;
         if (body != null) {
             var key = new Key(entity.getEntityId(), Slot.ENTITY);
-            var point = new Point(base.x(), base.y() + height, base.z());
+            var point = new Point(bx, by + height, bz);
             candidates.add(new Candidate(key, place(point, body, camera, 0.3f), distance));
         }
     }

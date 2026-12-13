@@ -8,6 +8,7 @@ import net.minecraft.world.IBlockAccess;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** Reads mod lamp state without requiring the mods at compile time. */
 final class ModLampColors {
@@ -41,11 +42,15 @@ final class ModLampColors {
         }
     };
 
+    private static final ConcurrentHashMap<Block, Kind> DECORATIVE_CACHE = new ConcurrentHashMap<>();
+
     private ModLampColors() {}
 
     static Kind kind(Block block) {
         var kind = KINDS.get(block.getClass());
-        return kind == Kind.DECORATIVE_CANDIDATE ? decorativeKind(Block.blockRegistry.getNameForObject(block)) : kind;
+        if (kind != Kind.DECORATIVE_CANDIDATE) return kind;
+        return DECORATIVE_CACHE.computeIfAbsent(block,
+                b -> decorativeKind(Block.blockRegistry.getNameForObject(b)));
     }
 
     static Kind decorativeKind(String id) {

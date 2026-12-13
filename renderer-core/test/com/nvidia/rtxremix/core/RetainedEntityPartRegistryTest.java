@@ -101,4 +101,25 @@ class RetainedEntityPartRegistryTest {
         assertArrayEquals(new Throwable[]{failures.get(1)}, failure.getSuppressed());
         assertEquals(List.of("latch"), retired);
     }
+
+    @Test
+    void handlesSparseAndDenseSlotsTogether() {
+        var retired = new ArrayList<String>();
+        var registry = new RetainedEntityPartRegistry<Object, String>(retired::add);
+        var owner = new Object();
+
+        registry.beginFrame();
+        assertEquals("zero", registry.retain(owner, 0, () -> "zero"));
+        assertEquals("sparse", registry.retain(owner, 512, () -> "sparse"));
+        assertEquals("neg", registry.retain(owner, -3, () -> "neg"));
+        registry.endFrame();
+
+        registry.beginFrame();
+        assertEquals("sparse", registry.retain(owner, 512, () -> fail("sparse part recreated")));
+        registry.endFrame();
+        assertEquals(List.of("zero", "neg"), retired);
+
+        registry.clear();
+        assertEquals(List.of("zero", "neg", "sparse"), retired);
+    }
 }

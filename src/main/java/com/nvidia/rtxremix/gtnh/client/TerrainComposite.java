@@ -47,6 +47,7 @@ final class TerrainComposite implements AutoCloseable {
             uniform bool hasGlass;
             uniform bool hasTranslucentFallback;
             uniform vec2 clipPlanes;
+            uniform float remixFarPlane;
             uniform vec2 projectionSpread;
             uniform vec4 waterView;
             uniform float waterScatteringScale;
@@ -86,6 +87,16 @@ final class TerrainComposite implements AutoCloseable {
             float viewDepth(float depth) {
                 float n = clipPlanes.x, f = clipPlanes.y;
                 return n * f / (f - depth * (f - n));
+            }
+            float remixViewDepth(float depth) {
+                float n = clipPlanes.x, f = remixFarPlane;
+                return n * f / (f - depth * (f - n));
+            }
+            float hostDepthFromRemix(float depth) {
+                if (remixFarPlane == clipPlanes.y || depth <= 0.0 || depth >= 1.0) return depth;
+                float z = remixViewDepth(depth);
+                float n = clipPlanes.x, f = clipPlanes.y;
+                return clamp((f * (z - n)) / (z * (f - n)), 0.0, 1.0);
             }
             // DH and Remix use different clip planes. Compare distances in view space,
             // with room for DLSS pixel footprints and the sub-block water height.
@@ -131,15 +142,11 @@ final class TerrainComposite implements AutoCloseable {
                 vec3 ray = worldForward + worldRight * plane.x + worldUp * plane.y;
                 return z * max(abs(ray.x), abs(ray.z));
             }
-            // Use a common material color on both sides of the mesh budget boundary.
-            // Retain the signed ray lighting residual, limiting black misses and sky leaks.
-            vec3 landLighting(vec3 base, vec3 tracedColor, float edge) {
-                float weight = 1.0 - smoothstep(lodRadius, lodRadius + 52.0, edge);
-                vec3 delta = clamp(tracedColor - base, -0.52 * base, 0.38 * base + 0.06);
-                return base + weight * 0.68 * delta;
-            }
+            // When DH geometry is not traced by RTX, blend the outer loaded chunk ring
+            // into raster DH shading. When DH is ray-traced by RTX, both sides already
+            // share identical RTX lighting, shadows, and tonemapping.
             vec3 transitionLand(vec3 lit, float z) {
-                if (lodRadius <= 0.0) return lit;
+                if (lodRadius <= 0.0 || distantRtxStart > 0.0) return lit;
                 float edge = groundRange(z);
                 if (edge <= 0.68 * lodRadius) return lit;
                 float other = lodViewDepth(uv);
@@ -149,14 +156,30 @@ final class TerrainComposite implements AutoCloseable {
                 if (match <= 0.0) return lit;
                 vec4 layer = texture(lodColor, uv);
                 if (layer.a <= 0.99) return lit;
-                vec3 blended = landLighting(shadedLod(layer.rgb,other), lit, edge);
+                vec3 blended = shadedLod(layer.rgb, other);
                 return mix(lit, blended, match * smoothstep(0.68*lodRadius,lodRadius,edge));
             }
             bool lodMatches(float distance) {
-                float d = texture(lodDepth, uv).r;
-                if (!(d > 0.0 && d < 1.0)) return false;
-                float lod = lodProjection.y / (d + lodProjection.x);
-                return abs(lod - distance) <= max(0.65, distance * 0.008);
+                float lod = lodViewDepth(uv);
+                if (lod <= 0.0) return false;
+                float tol = max(1.5, distance * 0.03);
+                if (abs(lod - distance) <= tol) return true;
+                // Under reduced-resolution DLSS, one RTX ray straddles multiple DH depth texels
+                // on steep mountain cliffs. Accept a hit that agrees with a continuous slope footprint.
+                vec2 lodSize = vec2(textureSize(lodDepth, 0));
+                vec2 raySize = vec2(textureSize(remixDepth, 0));
+                vec2 stepUv = max(vec2(1.0), lodSize / raySize) / lodSize;
+                const vec2 offsets[4] = vec2[4](vec2(1,0), vec2(-1,0), vec2(0,1), vec2(0,-1));
+                float minLod = lod, maxLod = lod;
+                for (int i = 0; i < 4; ++i) {
+                    float neighbor = lodViewDepth(uv + offsets[i] * stepUv);
+                    if (neighbor <= 0.0) continue;
+                    if (abs(neighbor - distance) <= tol) return true;
+                    minLod = min(minLod, neighbor);
+                    maxLod = max(maxLod, neighbor);
+                }
+                return maxLod - minLod <= max(6.0, distance * 0.12)
+                        && distance >= minLod - tol && distance <= maxLod + tol;
             }
             vec3 applyAerialPerspective(vec3 surfaceColor, float distance) {
                 if (aerialDensity <= 0.0) return surfaceColor;
@@ -303,7 +326,7 @@ final class TerrainComposite implements AutoCloseable {
                         if (terrainOnly && (nearby != texture(terrainPreviewDepth, rasterUv).r
                                 || any(notEqual(texture(rasterColor, rasterUv), texture(terrainPreviewColor, rasterUv))))) continue;
                         if (!writtenColor(sampleUv)) continue;
-                        float candidate = texture(remixDepth, sampleUv).r;
+                        float candidate = hostDepthFromRemix(texture(remixDepth, sampleUv).r);
                         if (!depthMatches(nearby, raster, slope)
                                 || !depthMatches(candidate, nearby, slope)
                                 || !depthMatches(candidate, raster, 1.5 * slope)) continue;
@@ -443,7 +466,7 @@ final class TerrainComposite implements AutoCloseable {
                     vec2 point = (vec2(inside) + 0.5) / vec2(size);
                     if (partialTerrain && !fullyCoveredTerrain && !sectionOwnsColor(d2, point, true)) continue;
                     point.y = 1.0 - point.y;
-                    float candidate = texture(remixDepth, point).r;
+                    float candidate = hostDepthFromRemix(texture(remixDepth, point).r);
                     if (!surface(candidate) || !writtenColor(point)) continue;
                     float footprint = dot(abs(vec2(step)), vec2(size) / raySize);
                     if (!depthMatches(candidate, d2, 0.0)
@@ -532,7 +555,7 @@ final class TerrainComposite implements AutoCloseable {
                     vec3 nearby = texelFetch(waterMask, neighbor, 0).rgb;
                     if (nearby.g != physical.g || !surface(nearby.r) || !depthMatches(nearby.r, physical.r, 0.0)) continue;
                     if (!writtenColor(ray)) continue;
-                    float hit = texture(remixDepth, ray).r;
+                    float hit = hostDepthFromRemix(texture(remixDepth, ray).r);
                     if (!hitsAtOrBeyond(hit, nearby.r) || !hitsAtOrBeyond(hit, physical.r)) continue;
                     if (physical.g > 1.5) {
                         float background = texelFetch(beforeLateDepth, neighbor, 0).r;
@@ -560,7 +583,7 @@ final class TerrainComposite implements AutoCloseable {
             }
             bool validWaterRay(vec2 screenUv, float water) {
                 vec2 point = remixUv(screenUv);
-                return writtenColor(point) && hitsAtOrBeyond(texture(remixDepth, point).r, water);
+                return writtenColor(point) && hitsAtOrBeyond(hostDepthFromRemix(texture(remixDepth, point).r), water);
             }
             vec3 waterColor(float water) {
                 bool centerValid = validWaterRay(uv, water);
@@ -604,7 +627,7 @@ final class TerrainComposite implements AutoCloseable {
             // to DH. Match vertical height, since the same 1/9-block offset can
             // translate into many blocks of ray distance at grazing angles.
             vec3 transitionWater(vec3 lit, float z) {
-                if (lodRadius <= 0.0) return lit;
+                if (lodRadius <= 0.0 || distantRtxStart > 0.0) return lit;
                 vec2 plane = (uv * 2.0 - 1.0) * projectionSpread;
                 vec3 ray = worldForward + worldRight * plane.x + worldUp * plane.y;
                 float edge = z * max(abs(ray.x), abs(ray.z)) / lodRadius;
@@ -634,23 +657,57 @@ final class TerrainComposite implements AutoCloseable {
                 // The coverage table is unused in whole-frame mode, so its texture unit holds the proof.
                 if (directProofGroups != 0u && all(equal(texelFetch(terrainSections, 0).rg, uvec2(0u, directProofGroups)))) {
                     ivec2 pixel = ivec2(gl_FragCoord.xy);
+                    if (preserveHand) {
+                        if ((hasHandDepth && texelFetch(solidLeafDepth, pixel, 0).r < 1.0)
+                                || any(notEqual(texelFetch(beforeHandColor, pixel, 0), texelFetch(rasterColor, pixel, 0)))) {
+                            discard;
+                        }
+                    }
                     ivec2 ray = ivec2(pixel.x, textureSize(remixColor, 0).y - pixel.y - 1);
                     vec3 rgb = texelFetch(remixColor, ray, 0).rgb;
-                    float rayDepth = texelFetch(remixDepth, ray, 0).r;
+                    bool nativeDepth = all(equal(textureSize(remixDepth, 0), textureSize(remixColor, 0)));
+                    float rayDepthRaw = nativeDepth ? texelFetch(remixDepth, ray, 0).r : texture(remixDepth, tracedUv).r;
+                    float rayDepth = hostDepthFromRemix(rayDepthRaw);
+                    float hostDepth = earlyPass0 ? rayDepth : texelFetch(terrainDepth, pixel, 0).r;
+                    if (!earlyPass0 && lodRadius > 0.0 && !surface(hostDepth)) {
+                        float z = lodViewDepth(uv);
+                        if (z > 0.0 && lodCylinder(z) >= 0.4 * lodRadius) {
+                            bool tracedLod = distantRtxStart > 0.0 && surface(rayDepthRaw) && lodMatches(remixViewDepth(rayDepthRaw));
+                            if (tracedLod) {
+                                color = vec4(applyAerialPerspective(rgb, z), 1.0);
+                                gl_FragDepth = hostDepth;
+                                return;
+                            }
+                            vec4 layer = texture(lodColor, uv);
+                            if (layer.a > 0.99) {
+                                color = vec4(applyAerialPerspective(shadedLod(layer.rgb, z), z), 1.0);
+                                gl_FragDepth = hostDepth;
+                                return;
+                            }
+                            discard;
+                        }
+                    }
                     // A sky miss carries the lighting dome, not the visible sky drawn before terrain.
-                    if (preserveBackground && rayDepth >= 1.0) discard;
-                    if (surface(rayDepth) && (aerialDensity > 0.0 || distantFadeRange.y > 0.0)) {
-                        float hostDepth = earlyPass0 ? rayDepth : texelFetch(terrainDepth, pixel, 0).r;
-                        float distance = viewDepth(surface(hostDepth) ? hostDepth : rayDepth);
+                    if (earlyPass0) {
+                        if (preserveBackground && rayDepth >= 1.0) discard;
+                    } else if (!surface(hostDepth)) {
+                        if (!surface(rayDepth) || (!nativeDepth && skyEdgeBleed(pixel, tracedUv, rayDepth))) {
+                            if (preserveBackground || !nativeDepth) discard;
+                        }
+                    }
+                    float outDepth = (earlyPass0 || nativeDepth) ? rayDepth : hostDepth;
+                    if (surface(outDepth) && (aerialDensity > 0.0 || distantFadeRange.y > 0.0)) {
+                        float distance = viewDepth(surface(hostDepth) ? hostDepth : outDepth);
                         rgb = applyAerialPerspective(rgb, distance);
                         if (surface(hostDepth)) rgb = fadeTerrain(rgb, distance, pixel, terrainPreviewColor);
                     }
                     color = vec4(rgb, 1.0);
-                    gl_FragDepth = rayDepth;
+                    gl_FragDepth = outDepth;
                     return;
                 }
                 if (earlyPass0) discard;
-                float traced = texture(remixDepth, tracedUv).r;
+                float tracedRaw = texture(remixDepth, tracedUv).r;
+                float traced = hostDepthFromRemix(tracedRaw);
                 if (!writtenColor(tracedUv)) discard;
                 if (preserveHand) {
                     ivec2 pixel = ivec2(gl_FragCoord.xy);
@@ -721,25 +778,24 @@ final class TerrainComposite implements AutoCloseable {
                 if (lodRadius > 0.0 && coveredTerrain && !surface(rasterDepth)) {
                     float z = lodViewDepth(uv);
                     if (z > 0.0 && lodCylinder(z) >= 0.4 * lodRadius) {
-                        vec4 layer = texture(lodColor, uv);
-                        bool tracedLod = distantRtxStart > 0.0 && surface(traced) && lodMatches(viewDepth(traced));
-                        if (layer.a > 0.99) {
-                            vec3 base = shadedLod(layer.rgb, z);
-                            if (tracedLod) base = landLighting(base, readRemixColor(tracedUv), groundRange(z));
-                            color = vec4(applyAerialPerspective(base, z), 1.0);
-                            return;
-                        }
+                        bool tracedLod = distantRtxStart > 0.0 && surface(tracedRaw) && lodMatches(remixViewDepth(tracedRaw));
                         if (tracedLod) {
                             color = vec4(applyAerialPerspective(readRemixColor(tracedUv), z), 1.0);
+                            return;
+                        }
+                        vec4 layer = texture(lodColor, uv);
+                        if (layer.a > 0.99) {
+                            vec3 base = shadedLod(layer.rgb, z);
+                            color = vec4(applyAerialPerspective(base, z), 1.0);
                             return;
                         }
                         discard;
                     }
                 }
-                if (lodRadius <= 0.0 && distantRtxStart > 0.0 && coveredTerrain && !surface(rasterDepth) && surface(traced)) {
-                    float radial = viewDepth(traced) * length(vec3((uv * 2.0 - 1.0) * projectionSpread, 1.0));
+                if (lodRadius <= 0.0 && distantRtxStart > 0.0 && coveredTerrain && !surface(rasterDepth) && surface(tracedRaw)) {
+                    float radial = remixViewDepth(tracedRaw) * length(vec3((uv * 2.0 - 1.0) * projectionSpread, 1.0));
                     if (radial >= distantRtxStart) {
-                        if (!lodMatches(viewDepth(traced))) discard;
+                        if (!lodMatches(remixViewDepth(tracedRaw))) discard;
                         color = vec4(readRemixColor(tracedUv), 1.0);
                         return;
                     }
@@ -887,6 +943,7 @@ final class TerrainComposite implements AutoCloseable {
     private final int program;
     private final int vao;
     private final int clipPlanes;
+    private final int remixFarPlane;
     private final int projectionSpread;
     private final int waterView;
     private final int waterScatteringScale;
@@ -901,7 +958,7 @@ final class TerrainComposite implements AutoCloseable {
     private final int earlyPass0;
     private final int preserveBackground;
     private final int distantFadeRange, distantRtxStart, lodProjection;
-    private float distantStart, lod22, lod23;
+    private float distantStart, lod22, lod23, remixFar;
     private int lodDepth, lodColor;
     private float lodRadius;
     private final int lodRadiusUniform, lodSun;
@@ -949,6 +1006,7 @@ final class TerrainComposite implements AutoCloseable {
     private boolean partialTerrainReady;
     private CompositeDepthFrame.Target cachedDepthTarget;
     private int cachedDepthFormat;
+    private boolean cachedDepthDirect;
     private int cachedColorFramebuffer;
     private int cachedColorWidth;
     private int cachedColorHeight;
@@ -1001,6 +1059,7 @@ final class TerrainComposite implements AutoCloseable {
         program = GlProgram.fullscreen(FRAGMENT);
         vao = glCreateVertexArrays();
         clipPlanes = glGetUniformLocation(program, "clipPlanes");
+        remixFarPlane = glGetUniformLocation(program, "remixFarPlane");
         projectionSpread = glGetUniformLocation(program, "projectionSpread");
         waterView = glGetUniformLocation(program, "waterView");
         waterScatteringScale = glGetUniformLocation(program, "waterScatteringScale");
@@ -1092,6 +1151,30 @@ final class TerrainComposite implements AutoCloseable {
         return new CompositeDepthFrame.Target(framebuffer, width, height, depthType, depthName);
     }
 
+    private boolean canDirectCopyDepth(CompositeDepthFrame.Target target, int format) {
+        return format != 0 && target.equals(cachedDepthTarget) && cachedDepthFormat == format && cachedDepthDirect;
+    }
+
+    private void copyHostDepth(CompositeDepthFrame.Target target, int dstDepth, int width, int height) {
+        if (canDirectCopyDepth(target, depthCopyFormat)) {
+            glCopyImageSubData(target.depthName(), GL_TEXTURE_2D, 0, 0, 0, 0,
+                    dstDepth, GL_TEXTURE_2D, 0, 0, 0, 0, width, height, 1);
+            return;
+        }
+        int previousRead = glGetInteger(GL_READ_FRAMEBUFFER_BINDING);
+        try {
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, target.framebuffer());
+            glCopyTextureSubImage2D(dstDepth, 0, 0, 0, 0, 0, width, height);
+        } finally {
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, previousRead);
+        }
+    }
+
+    private static void copyHostColor(int srcColor, int dstColor, int width, int height) {
+        glCopyImageSubData(srcColor, GL_TEXTURE_2D, 0, 0, 0, 0,
+                dstColor, GL_TEXTURE_2D, 0, 0, 0, 0, width, height, 1);
+    }
+
     boolean checkpointLateRaster(CompositeDepthFrame.Target target) {
         discardLateRasterCheckpoint();
         if (target == null) return false;
@@ -1099,21 +1182,14 @@ final class TerrainComposite implements AutoCloseable {
         if (depthFormat == 0) return false;
         int color = rasterColorAttachment(target);
         if (color == 0) return false;
-        int previousRead = glGetInteger(GL_READ_FRAMEBUFFER_BINDING);
-        try {
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, target.framebuffer());
-            if (glGetInteger(GL_READ_BUFFER) != GL_COLOR_ATTACHMENT0) return false;
-            int width = target.width(), height = target.height();
-            resizeDepth(width, height, depthFormat);
-            if (beforeLateColor == 0) beforeLateColor = makeColorCopy(width, height);
-            if (beforeLateDepth == 0) beforeLateDepth = makeCopy(depthFormat, width, height);
-            glCopyTextureSubImage2D(beforeLateColor, 0, 0, 0, 0, 0, width, height);
-            glCopyTextureSubImage2D(beforeLateDepth, 0, 0, 0, 0, 0, width, height);
-            lateRaster = new RasterCheckpoint(target, color);
-            return true;
-        } finally {
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, previousRead);
-        }
+        int width = target.width(), height = target.height();
+        resizeDepth(width, height, depthFormat);
+        if (beforeLateColor == 0) beforeLateColor = makeColorCopy(width, height);
+        if (beforeLateDepth == 0) beforeLateDepth = makeCopy(depthFormat, width, height);
+        copyHostColor(color, beforeLateColor, width, height);
+        copyHostDepth(target, beforeLateDepth, width, height);
+        lateRaster = new RasterCheckpoint(target, color);
+        return true;
     }
 
     void discardLateRasterCheckpoint() {
@@ -1124,19 +1200,12 @@ final class TerrainComposite implements AutoCloseable {
 
     boolean checkpointBeforeHand(CompositeDepthFrame.Target target) {
         if (!canCaptureLateRaster(target)) return false;
-        int previousRead = glGetInteger(GL_READ_FRAMEBUFFER_BINDING);
-        try {
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, target.framebuffer());
-            if (glGetInteger(GL_READ_BUFFER) != GL_COLOR_ATTACHMENT0) return false;
-            int width = target.width(), height = target.height();
-            if (beforeHandColor == 0) beforeHandColor = makeColorCopy(width, height);
-            glCopyTextureSubImage2D(beforeHandColor, 0, 0, 0, 0, 0, width, height);
-            glCopyTextureSubImage2D(depthCopy, 0, 0, 0, 0, 0, width, height);
-            handBackground = true;
-            return true;
-        } finally {
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, previousRead);
-        }
+        int width = target.width(), height = target.height();
+        if (beforeHandColor == 0) beforeHandColor = makeColorCopy(width, height);
+        copyHostColor(lateRaster.colorAttachment(), beforeHandColor, width, height);
+        copyHostDepth(target, depthCopy, width, height);
+        handBackground = true;
+        return true;
     }
 
     boolean hasHandBackground() { return handBackground; }
@@ -1171,19 +1240,24 @@ final class TerrainComposite implements AutoCloseable {
         if (after && captureColor && afterWaterColor == 0) afterWaterColor = makeColorCopy(width, height);
         if (beforeWaterDepth == 0) beforeWaterDepth = makeCopy(depthCopyFormat, width, height);
         if (afterWaterDepth == 0) afterWaterDepth = makeCopy(depthCopyFormat, width, height);
-        int previousRead = glGetInteger(GL_READ_FRAMEBUFFER_BINDING);
-        try {
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, target.framebuffer());
-            if (captureColor) {
-                if (glGetInteger(GL_READ_BUFFER) != GL_COLOR_ATTACHMENT0) {
-                    throw new IllegalStateException("Expected the deferred water color attachment");
+        if (captureColor) {
+            int srcColor = lateRaster != null ? lateRaster.colorAttachment() : rasterColorAttachment(target);
+            if (srcColor != 0) {
+                copyHostColor(srcColor, after ? afterWaterColor : beforeWaterColor, width, height);
+            } else {
+                int previousRead = glGetInteger(GL_READ_FRAMEBUFFER_BINDING);
+                try {
+                    glBindFramebuffer(GL_READ_FRAMEBUFFER, target.framebuffer());
+                    if (glGetInteger(GL_READ_BUFFER) != GL_COLOR_ATTACHMENT0) {
+                        throw new IllegalStateException("Expected the deferred water color attachment");
+                    }
+                    glCopyTextureSubImage2D(after ? afterWaterColor : beforeWaterColor, 0, 0, 0, 0, 0, width, height);
+                } finally {
+                    glBindFramebuffer(GL_READ_FRAMEBUFFER, previousRead);
                 }
-                glCopyTextureSubImage2D(after ? afterWaterColor : beforeWaterColor, 0, 0, 0, 0, 0, width, height);
             }
-            glCopyTextureSubImage2D(after ? afterWaterDepth : beforeWaterDepth, 0, 0, 0, 0, 0, width, height);
-        } finally {
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, previousRead);
         }
+        copyHostDepth(target, after ? afterWaterDepth : beforeWaterDepth, width, height);
     }
 
     private int lateDepthCopyFormat(CompositeDepthFrame.Target target) {
@@ -1211,6 +1285,8 @@ final class TerrainComposite implements AutoCloseable {
         if (format != 0) {
             cachedDepthTarget = target;
             cachedDepthFormat = format;
+            cachedDepthDirect = target.depthType() == GL_TEXTURE
+                    && glGetTextureLevelParameteri(name, 0, GL_TEXTURE_INTERNAL_FORMAT) == format;
         }
         return format;
     }
@@ -1276,19 +1352,12 @@ final class TerrainComposite implements AutoCloseable {
         resizeDepth(width, height, format);
         if (terrainPreviewDepth == 0) terrainPreviewDepth = makeCopy(format, width, height);
         if (terrainPreviewColor == 0) terrainPreviewColor = makeColorCopy(width, height);
-        int previousRead = glGetInteger(GL_READ_FRAMEBUFFER_BINDING);
-        try {
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, target.framebuffer());
-            if (glGetInteger(GL_READ_BUFFER) != GL_COLOR_ATTACHMENT0) return;
-            glCopyTextureSubImage2D(terrainPreviewDepth, 0, 0, 0, 0, 0, width, height);
-            glCopyTextureSubImage2D(terrainPreviewColor, 0, 0, 0, 0, 0, width, height);
-            terrainPreviewTarget = target;
-            terrainPreviewColorAttachment = attachment;
-            terrainPreview = preview;
-            partialTerrainReady = false;
-        } finally {
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, previousRead);
-        }
+        copyHostDepth(target, terrainPreviewDepth, width, height);
+        copyHostColor(attachment, terrainPreviewColor, width, height);
+        terrainPreviewTarget = target;
+        terrainPreviewColorAttachment = attachment;
+        terrainPreview = preview;
+        partialTerrainReady = false;
     }
 
     void markNightSky(CompositeDepthFrame.Target target) {
@@ -1330,11 +1399,14 @@ final class TerrainComposite implements AutoCloseable {
 
     void distantRtx(float start) { distantStart = start; }
 
+    void setRemixFarPlane(float farPlane) { remixFar = Float.isFinite(farPlane) && farPlane > 0f ? farPlane : 0f; }
+
     void discardTerrainPreview() {
         lodRadius = 0f;
         lodColor = 0;
         lodDepth = 0;
         distantStart = 0;
+        remixFar = 0f;
         distantTerrain = null;
         fadeStart = fadeEnd = 0f;
         nightSky = null;
@@ -1343,6 +1415,7 @@ final class TerrainComposite implements AutoCloseable {
         partialTerrainReady = false;
         cachedDepthTarget = null;
         cachedDepthFormat = 0;
+        cachedDepthDirect = false;
         cachedColorFramebuffer = 0;
         cachedColorWidth = 0;
         cachedColorHeight = 0;
@@ -1504,17 +1577,22 @@ final class TerrainComposite implements AutoCloseable {
         if (shape != 0) usedUnits |= (1 << 7);
         boolean checkCoverage = !early && (special ? shouldCheckChest() : water ? shouldCheckWater() : shouldCheckCoverage());
         boolean strictDepth = DIAGNOSTICS && Boolean.getBoolean("rtxremix.gtnh.debugLegacyComposite");
-        // A whole-frame proof covers the host only. It cannot validate a DH tile or its transition.
-        boolean direct = early || output == WorldOutput.DIRECT_IF_COVERED && !layers && preserveRaster && ownedTerrain && !useSections
-                && !directProofFailed && !hand && !strictDepth && !keepTerrainDepth && shape == 0 && leaves == 0
-                && handoff == null && lateTranslucency == null
-                && glGetInteger(GL_CLIP_ORIGIN) == GL_LOWER_LEFT
-                && glGetInteger(GL_CLIP_DEPTH_MODE) == GL_NEGATIVE_ONE_TO_ONE;
+        // Whole-frame proof covers verified terrain (including DLSS, DH, and held first-person items).
+        boolean candidateDirect = output == WorldOutput.DIRECT_IF_COVERED && preserveRaster && ownedTerrain && !useSections
+                && !directProofFailed && !strictDepth && !keepTerrainDepth && shape == 0 && leaves == 0
+                && handoff == null && lateTranslucency == null;
+        boolean candidateSeed = seedNativeDepth && ownedTerrain && !keepTerrainDepth && !hand && !strictDepth;
+        boolean standardClip = (!candidateDirect && !candidateSeed)
+                || (glGetInteger(GL_CLIP_ORIGIN) == GL_LOWER_LEFT
+                        && glGetInteger(GL_CLIP_DEPTH_MODE) == GL_NEGATIVE_ONE_TO_ONE);
+        boolean direct = early || (candidateDirect && standardClip);
+        boolean nativeDirectDepth = direct && (early
+                || (glGetTextureLevelParameteri(depth, 0, GL_TEXTURE_WIDTH) == width
+                        && glGetTextureLevelParameteri(depth, 0, GL_TEXTURE_HEIGHT) == height));
+        boolean allowReducedDirectDepth = !early && terrainPreview != TerrainPreview.UNVERIFIED;
         if (direct) usedUnits |= (1 << SECTION_TEXTURE_UNIT);
-        boolean seedDepth = seedNativeDepth && ownedTerrain && !keepTerrainDepth && !hand && !strictDepth
-                && glGetInteger(GL_CLIP_ORIGIN) == GL_LOWER_LEFT
-                && glGetInteger(GL_CLIP_DEPTH_MODE) == GL_NEGATIVE_ONE_TO_ONE;
-        boolean writeDepth = leaves != 0 || seedDepth || direct;
+        boolean seedDepth = candidateSeed && standardClip;
+        boolean writeDepth = leaves != 0 || seedDepth || (direct && (early || nativeDirectDepth));
 
         int previousRead = glGetInteger(GL_READ_FRAMEBUFFER_BINDING);
         int previousDraw = glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING);
@@ -1534,8 +1612,14 @@ final class TerrainComposite implements AutoCloseable {
             samplerBindings[i] = glGetIntegeri(GL_SAMPLER_BINDING, i);
         }
         try {
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
-            if (preserveRaster && glGetInteger(GL_READ_BUFFER) != GL_COLOR_ATTACHMENT0) return false;
+            int srcColor = needsRasterColor ? (lateRaster != null && lateRaster.target().equals(target)
+                    ? lateRaster.colorAttachment() : rasterColorAttachment(target)) : 0;
+            boolean needReadFbo = (needsRasterColor && srcColor == 0)
+                    || ((!early && ((hand && handDrawn) || (!water && !hand))) && !canDirectCopyDepth(target, depthCopyFormat));
+            if (needReadFbo) {
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
+                if (preserveRaster && glGetInteger(GL_READ_BUFFER) != GL_COLOR_ATTACHMENT0) return false;
+            }
             int opaqueDepth = depthCopy;
             if (keepTerrainDepth) {
                 if (terrainBeforeEntities == 0) terrainBeforeEntities = makeCopy(depthCopyFormat, width, height);
@@ -1544,13 +1628,24 @@ final class TerrainComposite implements AutoCloseable {
             }
             if (!early && hand && handDrawn) {
                 if (handDepth == 0) handDepth = makeCopy(depthCopyFormat, width, height);
-                glCopyTextureSubImage2D(handDepth, 0, 0, 0, 0, 0, width, height);
+                if (canDirectCopyDepth(target, depthCopyFormat)) {
+                    glCopyImageSubData(target.depthName(), GL_TEXTURE_2D, 0, 0, 0, 0,
+                            handDepth, GL_TEXTURE_2D, 0, 0, 0, 0, width, height, 1);
+                } else {
+                    glCopyTextureSubImage2D(handDepth, 0, 0, 0, 0, 0, width, height);
+                }
             } else if (!early && !water && !hand) {
-                glCopyTextureSubImage2D(opaqueDepth, 0, 0, 0, 0, 0, width, height);
+                if (canDirectCopyDepth(target, depthCopyFormat)) {
+                    glCopyImageSubData(target.depthName(), GL_TEXTURE_2D, 0, 0, 0, 0,
+                            opaqueDepth, GL_TEXTURE_2D, 0, 0, 0, 0, width, height, 1);
+                } else {
+                    glCopyTextureSubImage2D(opaqueDepth, 0, 0, 0, 0, 0, width, height);
+                }
             }
             if (needsRasterColor) {
                 if (rasterColor == 0) rasterColor = makeColorCopy(width, height);
-                glCopyTextureSubImage2D(rasterColor, 0, 0, 0, 0, 0, width, height);
+                if (srcColor != 0) copyHostColor(srcColor, rasterColor, width, height);
+                else glCopyTextureSubImage2D(rasterColor, 0, 0, 0, 0, 0, width, height);
             }
             if (handoff != null && !handoff.validate(target, opaqueDepth, rasterColor, depth, near, far)) return false;
             if (keepTerrainDepth && hand && leaves == 0) {
@@ -1577,6 +1672,7 @@ final class TerrainComposite implements AutoCloseable {
             }
             glUseProgram(program);
             glProgramUniform2f(program, clipPlanes, near, far);
+            glProgramUniform1f(program, remixFarPlane, remixFar > far ? remixFar : far);
             glProgramUniform2f(program, projectionSpread, horizontalSpread, verticalSpread);
             glProgramUniform1i(program, legacyDepthCut, strictDepth ? 1 : 0);
             glProgramUniform1i(program, seedRemixDepth, seedDepth ? 1 : 0);
@@ -1665,7 +1761,7 @@ final class TerrainComposite implements AutoCloseable {
             if (shape != 0) {
                 glBindTextureUnit(7, shape);
             }
-            int proof = direct ? checkDirectFrame(width, height, !early) : 0;
+            int proof = direct ? checkDirectFrame(width, height, !early, allowReducedDirectDepth, hand) : 0;
             if (early && proof == 0) return false;
             if (proof != 0) glBindTextureUnit(SECTION_TEXTURE_UNIT, proof);
             int proofGroups = proof != 0 ? DirectFrameProof.groupCount(width, height) : 0;
@@ -1718,10 +1814,10 @@ final class TerrainComposite implements AutoCloseable {
         }
     }
 
-    private int checkDirectFrame(int width, int height, boolean compareSnapshots) {
+    private int checkDirectFrame(int width, int height, boolean compareSnapshots, boolean allowReducedDepth, boolean beforeHand) {
         try {
             if (directProof == null) directProof = new DirectFrameProof();
-            return directProof.check(width, height, compareSnapshots);
+            return directProof.check(width, height, compareSnapshots, allowReducedDepth, beforeHand);
         } catch (RuntimeException | LinkageError failure) {
             directProofFailed = true;
             RemixClient.LOG.warn("RTX direct output proof unavailable. Using hybrid output.", failure);

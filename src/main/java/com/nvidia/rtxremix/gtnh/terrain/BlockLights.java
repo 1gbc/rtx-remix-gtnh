@@ -23,6 +23,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 final class BlockLights {
     private static final int LOCAL_RADIUS = 48;
@@ -53,6 +54,9 @@ final class BlockLights {
             .thenComparingInt(candidate -> candidate.source().x())
             .thenComparingInt(candidate -> candidate.source().y())
             .thenComparingInt(candidate -> candidate.source().z());
+    private static final int FLAG_LANTERN = 1;
+    private static final int FLAG_FULL_AREA_LAMP = 2;
+    private static final ConcurrentHashMap<Block, Byte> BLOCK_FLAGS = new ConcurrentHashMap<>();
     private final RetainedLightRegistry<EmitterKey, Placement> active;
     private final HashSet<Source> selected = new HashSet<>();
     private final HashSet<Source> previousSelected = new HashSet<>();
@@ -84,28 +88,34 @@ final class BlockLights {
         var storage = provider.provideChunk(cx, cz).getBlockStorageArray();
         if (cy >= storage.length || storage[cy] == null) return SectionLighting.EMPTY;
 
-        var lights = new ArrayList<Source>();
-        var decorative = new HashMap<Integer, ModLampColors.Fixture>();
-        var microblocks = new HashMap<Integer, List<MicroblockLights.Part>>();
+        ArrayList<Source> lights = null;
+        HashMap<Integer, ModLampColors.Fixture> decorative = null;
+        HashMap<Integer, List<MicroblockLights.Part>> microblocks = null;
+        var sectionStorage = storage[cy];
         for (int y = 0; y < 16; y++) {
             for (int z = 0; z < 16; z++) {
                 for (int x = 0; x < 16; x++) {
-                    var block = storage[cy].getBlockByExtId(x, y, z);
+                    var block = sectionStorage.getBlockByExtId(x, y, z);
                     if (block == Blocks.air) continue;
                     var lampKind = ModLampColors.kind(block);
                     if (lampKind == ModLampColors.Kind.OTHER && block != Blocks.glowstone
-                            && storage[cy].getExtBlocklightValue(x, y, z) == 0) continue;
+                            && sectionStorage.getExtBlocklightValue(x, y, z) == 0) continue;
                     int wx = section.x() + x, wy = section.y() + y, wz = section.z() + z;
                     if (lampKind == ModLampColors.Kind.ANTI_BLOCK) {
-                        int meta = storage[cy].getExtBlockMetadata(x, y, z);
+                        int meta = sectionStorage.getExtBlockMetadata(x, y, z);
                         var fixture = ModLampColors.antiBlockPanel(meta, meta == 0 ? null : atlas.lightColor(block, world, wx, wy, wz));
-                        if (fixture != null) addLampFaces(lights, world, block, wx, wy, wz, fixture);
+                        if (fixture != null) {
+                            if (lights == null) lights = new ArrayList<>();
+                            addLampFaces(lights, world, block, wx, wy, wz, fixture);
+                        }
                         continue;
                     }
                     if (lampKind.isDecorative()) {
                         var fixture = ModLampColors.decorative(lampKind, block, world, wx, wy, wz,
-                                storage[cy].getExtBlockMetadata(x, y, z));
+                                sectionStorage.getExtBlockMetadata(x, y, z));
                         if (fixture != null) {
+                            if (decorative == null) decorative = new HashMap<>();
+                            if (lights == null) lights = new ArrayList<>();
                             decorative.put(x | y << 4 | z << 8, fixture);
                             addBlockFaces(lights, world, block, wx, wy, wz, Emitter.DECORATIVE_FACE,
                                     fixture.level(), fixture.color(), fixture.level() * GLOWSTONE_RADIANCE_PER_LEVEL,
@@ -117,12 +127,16 @@ final class BlockLights {
                         TileEntity tile = world.getTileEntity(wx, wy, wz);
                         List<?> parts = lampKind == ModLampColors.Kind.MULTIPART ? ModLampColors.parts(tile) : null;
                         var emitters = parts == null ? List.<MicroblockLights.Part>of() : MicroblockLights.read(parts, atlas);
-                        if (!emitters.isEmpty()) microblocks.put(x | y << 4 | z << 8, emitters);
+                        if (!emitters.isEmpty()) {
+                            if (microblocks == null) microblocks = new HashMap<>();
+                            microblocks.put(x | y << 4 | z << 8, emitters);
+                        }
                         var fixtures = lampKind == ModLampColors.Kind.MULTIPART ? ModLampColors.multipart(parts, emitters)
-                                : ModLampColors.read(lampKind, tile, storage[cy].getExtBlockMetadata(x, y, z));
+                                : ModLampColors.read(lampKind, tile, sectionStorage.getExtBlockMetadata(x, y, z));
                         if (fixtures != null) {
                             boolean lampFaces = !fixtures.isEmpty() && lampKind == ModLampColors.Kind.PROJECT_RED
                                     && atlas.hasProjectRedEmission(block, world, wx, wy, wz);
+                            if (!fixtures.isEmpty() && lights == null) lights = new ArrayList<>();
                             for (var fixture : fixtures) {
                                 if (lampFaces) addLampFaces(lights, world, block, wx, wy, wz, fixture);
                                 else lights.add(fromFixture(wx, wy, wz, block.isOpaqueCube(), fixture));
@@ -132,8 +146,9 @@ final class BlockLights {
                     }
                     int level = Math.min(15, block.getLightValue(world, wx, wy, wz));
                     if (level <= 0) continue;
+                    if (lights == null) lights = new ArrayList<>();
                     if (isLanternBlock(block)) {
-                        int meta = storage[cy].getExtBlockMetadata(x, y, z);
+                        int meta = sectionStorage.getExtBlockMetadata(x, y, z);
                         addLanternFaces(lights, wx, wy, wz, meta, level, atlas.lightColor(block, world, wx, wy, wz));
                         continue;
                     }
@@ -151,7 +166,10 @@ final class BlockLights {
                 }
             }
         }
-        return new SectionLighting(lights, decorative, microblocks);
+        if (lights == null && decorative == null && microblocks == null) return SectionLighting.EMPTY;
+        return new SectionLighting(lights == null ? List.of() : lights,
+                decorative == null ? Map.of() : decorative,
+                microblocks == null ? Map.of() : microblocks);
     }
 
     record SectionLighting(List<Source> lamps, Map<Integer, ModLampColors.Fixture> decorative,
@@ -173,20 +191,34 @@ final class BlockLights {
     }
 
     static boolean isLanternBlock(Block block) {
-        for (Class<?> type = block.getClass(); type != null; type = type.getSuperclass()) {
-            if ("ganymedes01.etfuturum.blocks.BlockLantern".equals(type.getName())) return true;
-        }
-        String id = Block.blockRegistry.getNameForObject(block);
-        return "etfuturum:lantern".equalsIgnoreCase(id) || "etfuturum:soul_lantern".equalsIgnoreCase(id);
+        return (blockFlags(block) & FLAG_LANTERN) != 0;
     }
 
     static boolean isFullBlockAreaLamp(Block block) {
         if (block == Blocks.glowstone || block == Blocks.lit_redstone_lamp) return true;
+        return (blockFlags(block) & FLAG_FULL_AREA_LAMP) != 0;
+    }
+
+    private static byte blockFlags(Block block) {
+        Byte cached = BLOCK_FLAGS.get(block);
+        if (cached != null) return cached;
+        int flags = 0;
         for (Class<?> type = block.getClass(); type != null; type = type.getSuperclass()) {
-            if ("ganymedes01.etfuturum.blocks.BlockSeaLantern".equals(type.getName())) return true;
+            String name = type.getName();
+            if ("ganymedes01.etfuturum.blocks.BlockLantern".equals(name)) flags |= FLAG_LANTERN;
+            else if ("ganymedes01.etfuturum.blocks.BlockSeaLantern".equals(name)) flags |= FLAG_FULL_AREA_LAMP;
         }
-        String id = Block.blockRegistry.getNameForObject(block);
-        return "etfuturum:sea_lantern".equalsIgnoreCase(id);
+        if (flags == 0) {
+            String id = Block.blockRegistry.getNameForObject(block);
+            if ("etfuturum:lantern".equalsIgnoreCase(id) || "etfuturum:soul_lantern".equalsIgnoreCase(id)) {
+                flags |= FLAG_LANTERN;
+            } else if ("etfuturum:sea_lantern".equalsIgnoreCase(id)) {
+                flags |= FLAG_FULL_AREA_LAMP;
+            }
+        }
+        byte result = (byte) flags;
+        BLOCK_FLAGS.putIfAbsent(block, result);
+        return result;
     }
 
     static void addLanternFaces(List<Source> lights, int x, int y, int z, int meta, int level, BlockLightColor color) {

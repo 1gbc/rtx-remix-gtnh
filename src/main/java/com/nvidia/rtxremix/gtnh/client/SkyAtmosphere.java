@@ -93,6 +93,10 @@ final class SkyAtmosphere implements AutoCloseable {
     private int vao;
     private int pass;
     private int domeGain;
+    private int sunDirectionAndRadius;
+    private int moonDirectionAndRadius;
+    private int sunRadianceAndAtmosphereScale;
+    private int moonRadianceValue;
     private int forward;
     private int right;
     private int up;
@@ -119,7 +123,11 @@ final class SkyAtmosphere implements AutoCloseable {
             }
             pass = glGetUniformLocation(computeProgram, "Pass");
             domeGain = glGetUniformLocation(computeProgram, "DomeGain");
-            uniform(computeProgram, "AtmosphereParameters", 0.76f, 0, 0, 0);
+            sunDirectionAndRadius = glGetUniformLocation(computeProgram, "SunDirectionAndRadius");
+            moonDirectionAndRadius = glGetUniformLocation(computeProgram, "MoonDirectionAndRadius");
+            sunRadianceAndAtmosphereScale = glGetUniformLocation(computeProgram, "SunRadianceAndAtmosphereScale");
+            moonRadianceValue = glGetUniformLocation(computeProgram, "MoonRadianceValue");
+            glProgramUniform4f(computeProgram, glGetUniformLocation(computeProgram, "AtmosphereParameters"), 0.76f, 0, 0, 0);
             backgroundProgram = GlProgram.fullscreen(BACKGROUND);
             forward = glGetUniformLocation(backgroundProgram, "forward");
             right = glGetUniformLocation(backgroundProgram, "right");
@@ -147,10 +155,10 @@ final class SkyAtmosphere implements AutoCloseable {
     boolean generate(float sunX, float sunY, float sunZ, float sunlight, float moonlight, SkyCloudDome.Frame clouds,
             boolean refreshClouds, boolean cloudsLightScene, boolean refreshLighting, float lightingGain) {
         if (readbackFence != 0) return false;
-        uniform(computeProgram, "SunDirectionAndRadius", -sunX, sunY, sunZ, SUN_RADIUS);
-        uniform(computeProgram, "MoonDirectionAndRadius", sunX, -sunY, -sunZ, SUN_RADIUS);
-        uniform(computeProgram, "SunRadianceAndAtmosphereScale", sunlight, sunlight, sunlight, 1f);
-        uniform(computeProgram, "MoonRadianceValue", 0.65f * moonlight, 0.8f * moonlight, moonlight, 0);
+        glProgramUniform4f(computeProgram, sunDirectionAndRadius, -sunX, sunY, sunZ, SUN_RADIUS);
+        glProgramUniform4f(computeProgram, moonDirectionAndRadius, sunX, -sunY, -sunZ, SUN_RADIUS);
+        glProgramUniform4f(computeProgram, sunRadianceAndAtmosphereScale, sunlight, sunlight, sunlight, 1f);
+        glProgramUniform4f(computeProgram, moonRadianceValue, 0.65f * moonlight, 0.8f * moonlight, moonlight, 0);
         int oldProgram = glGetInteger(GL_CURRENT_PROGRAM);
         int activeTexture = glGetInteger(GL_ACTIVE_TEXTURE);
         glActiveTexture(GL_TEXTURE0);
@@ -379,10 +387,6 @@ final class SkyAtmosphere implements AutoCloseable {
             if (!blending) glDisable(GL_BLEND);
             for (int i = 0; i < DRAW_STATE.length; i++) if (drawState[i]) glEnable(DRAW_STATE[i]);
         }
-    }
-
-    private static void uniform(int program, String name, float x, float y, float z, float w) {
-        glProgramUniform4f(program, glGetUniformLocation(program, name), x, y, z, w);
     }
 
     private static int texture(int width, int height, int format) {
