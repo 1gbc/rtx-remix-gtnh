@@ -1,4 +1,69 @@
-# Gemini 透明材质专项开发进度 (`GEMINI_PROGRESS.md`)
+# Gemini 持续优化进度 (`GEMINI_PROGRESS.md`)
+
+## 2026-12-13 · DH 性能与渲染回归专项 Round 1（`codex/gemini-dh-performance`）
+
+- **基线提交**：`e305de1`（基于第 9 版 `87b55a46d6c6647de65a0dfd4531e573e026ff88` 与第 7 版 `7281f6f`）
+- **独立仓库 / 分支**：`D:/workmainGemini/rtx-remix-gtnh-dh-performance`（`codex/gemini-dh-performance`）
+- **本轮完成提交（A → B → C → D，4 个可独立回退小提交）**：
+  1. **Task A · `52082cd`** — *Stage DH tile rebuilds atomically and avoid rebuilding empty interior clips*
+  2. **Task B · `14beee6`** — *Cache static distant water depth masks and align reduced-depth ray center*
+  3. **Task C · `9f44e94`** — *Eliminate DH flight Piece allocations, sort only rebuild queue, and reuse scratch buffers*
+  4. **Task D · `cd4eacf`** — *Eliminate redundant per-entity FBO checks, GL state round-trips, and TerrainScene upload scans*
+- **验证命令与结果**：
+  - `powershell -ExecutionPolicy Bypass -File ./.local/Run-DhChecks.ps1` → **`EXIT=0`**
+  - **JVM 单元测试**：**290/290 全部通过**（`root=200`, `:renderer-core=90`，0 fail / 0 err；较 283 基线新增 7 项确定性 DH 回归与飞行基准测试）
+  - **离屏 OpenGL 4.5 探针**（RTX 5070 / NVIDIA 621.24，Core + Compatibility Profile）：**全项 PASS**，含新增 `PASS distant water mask reuse, farPlane/camera/identity/resize/state/reload invalidation`
+  - **成品 `reobfJar` SHA-256**：`CC971855959414DC5F7E26072431656FCFE91425B87626F6AA2558CD10A70FDA`
+  - **实机验证状态**：未启动游戏、未改 Test/配置/存档；全部 RTX 5070 实机对照（固定河谷 64 区块、高速飞行、跨区块、负坐标与 DLSS Quality 河道蓝点复测）交由 Codex 在独立副本执行。
+
+### 分项证据（正确性 / CPU / GPU / 内存 / 回退条件）
+
+- **Task A（`52082cd` — 跨区块切换网格与水面一致性）**
+  - **基线复现缺陷（3 项确定性测试在旧实现上 FAIL）**：
+    1. 预算耗尽前抢先 `release(tile)`：`crossingChunkBoundaryWhenBudgetExhaustedHidesStaleTileWithoutEagerlyRetiringIt` 实测多退役 1 个未获重建预算的瓦片并提前释放 GL 水面遮罩 VBO（`expected 1, actual 2`）。
+    2. 内圈已裁剪为空的 DH 瓦片每次跨区块重复建网并消耗 `UPLOAD_BUDGET_PER_FRAME`：`interiorEmptyClippedTileDoesNotRebuildOrBurnBudgetOnChunkCrossing` 实测饿死同帧可见外圈瓦片。
+    3. 水面遮罩创建失败位于 `uploader.upload` 之后：`waterMaskFailureDoesNotLeakMeshOrDisableLandAndUploadFailureCleansUpForRetry` 实测导致新网格泄漏、`resident` 膨胀并永久置 `failed=true` 关闭全图 DH 陆地。
+  - **修复与效果**：
+    - `DistantScene.draw` 预检预算，预算不足时立即 `mesh.hide()` 隐藏过期实例（同帧清晰回退 DH、禁止旧水面穿岸），不抢先 `retire()`；回退至原区块可零建网复用。
+    - `sameClip` 新增 `interior(...)` 与 `emptySource` 判定，内圈空瓦片跨区块不再触发重排与建网；`maxQuads` 判定计入 `resident - tile.quads` 允许瓦片自替换，超上限时显式释放旧驻留。
+    - `build(...)` 改为候选资源原子预备：先建水面遮罩（失败仅降级该瓦片远水、不关陆地、不泄漏网格），再上传网格（失败显式释放候选遮罩），全部就绪后再替换旧资源并更新 `resident` / `rim`。
+  - **回退条件**：单提交 `git revert 52082cd`；保留默认 200 万面、6.4 万源面预算与 2048 格远平面不变。
+
+- **Task B（`14beee6` — 远水遮罩复用与降分辨率射线对齐）**
+  - **根因与实测**：
+    1. `GeometryDepthMask.renderDistantWater` 每帧分配 `new Matrix4f` 并全屏清屏重画所有远水 VBO，即便静止视角也不复用。
+    2. `TerrainComposite.distantWaterHit` 的降分辨率射线中心 `(floor(uv * size) + 0.5) / size` 未对 Y 翻转的 `remixDepth` 做 `remixUv` 往返，在 `uv.y * size.y` 恰为整数的扫描线（如 DLSS Quality 2/3 缩放每第 3 行）偏移 1 个降分辨率射线纹素；且混合路径在确认命中远水前即提前采样 `readRemixColor(tracedUv)`。
+  - **修复与效果**：
+    - `GeometryDepthMask.renderDistantWater` 接入 `TranslucentMask` 缓存并扩展 `farPlane` 字段 + 复用 `distantWaterProjection`：同时校验目标尺寸、`renderX/Y/Z`、`rasterProjection`、`farPlane`、`standardTranslucentDepthState()` 与有序 `DepthGeometry` 对象身份；`RemixSession.resetTerrainState()` 显式调用 `invalidateCache()`。离屏 Core/Compatibility 探针验证 6 类失效场景全通过。
+    - `TerrainComposite` 将 `distantWaterHit` 拆为 `distantWaterFront` + `shadeDistantWater`，修正 `center = remixUv((floor(remixUv(uv) * size) + 0.5) / size)` 并延迟 `readRemixColor(tracedUv)` 至确认远水命中后。
+  - **回退条件**：`-Drtxremix.gtnh.reuseTranslucentMasks=false` 可即时关闭远水遮罩复用；代码可单独 `git revert 14beee6`。
+
+- **Task C（`9f44e94` — 飞行卡顿与建网分配）**
+  - **80 帧高速往返飞行基准实测**（`DistantSceneTest.highSpeedFlightBackAndForthAndResetReleasesAllHandlesAndTracksCost`，120 个 64×64 DH 瓦片、每瓦片 200 陆地 + 40 水面，80 帧东西往返，同为 1,105 次建网与 1,008 次水面遮罩）：
+    - **JVM 线程总堆分配**：**`96,525 KiB` → `1,708 KiB`（−98.2%，56.5× 减少）**
+    - **水面位置离堆缓冲分配次数**：**`1,008` → `10`（80 帧测量区间仅 1 次，且 `reset()` 后 `posFrees == posAllocs` 零泄漏）**
+    - **CPU 墙钟耗时**：**`300,322 µs`（3.75 ms/帧）→ `249,632 µs`（3.12 ms/帧，−16.9%）**
+  - **修复要点**：原始 `int[]` 扁平 `PieceList` 替代每帧十余万次 `Piece` 记录分配；单遍分离就绪瓦片与 `rebuildQueue` 并仅排序待建瓦片（缓存 `distSq` + `(x, z, y)` 稳定次序，近处优先且小水面不饿死）；顶点直写并单遍内联计算水面 UV；复用 `waterPositionScratch` 并在 `reset()` 释放全部暂存区与数组。
+  - **回退条件**：单提交 `git revert 9f44e94`。
+
+- **Task D（`cd4eacf` — 重复渲染与冗余 GL 查询 / 区块上传扫描）**
+  - **定位与修复**：
+    1. `RemixSession.wantsAngelicaEntityDepthOnly()` 原先在每个生物肢体/箱子/TESR 模板上无条件调用 `currentCompositeTarget(...)`（每部件 5 次同步 GL 查询含 `glCheckNamedFramebufferStatus`），现先以 `composite.hasDepthOnlyTerrainPreview()` 零成本短路，在 `COVERED_WITH_COLOR` / `UNVERIFIED` 场景将每部件 5 次 GL 查询降为 **0 次**。
+    2. `TerrainComposite.draw(...)` 保存纹理单元绑定改用 OpenGL 4.5 DSA `glGetIntegeri(...)`，每帧省去 16–22 次 `glActiveTexture(...)`。
+    3. `TerrainComposite.setSectionColorCoverage(...)` 由每帧 `glNamedBufferData` 重分配改为定长 `glNamedBufferSubData` 原位更新；缓存 `GL_MAX_CLIP_DISTANCES` 常量；`leaves != 0 && keepTerrainDepth` 改用 `copyHostDepth(...)` 消除 FBO 拷贝并顺带修复 `needReadFbo == false` 时的潜在 `GL_READ_FRAMEBUFFER` 失配。
+    4. `TerrainScene.upload(...)` 改为单遍 `DrawGroup` 位掩码预扫描 + 复用 `scratchAtlasCells` + 移除 4 处 `surfaces.stream()` 管线，普通纯实心区块上传由 7 次遍历减至 1 次扫描 + 1 次 `uploadLayer(OPAQUE)`。
+  - **回退条件**：单提交 `git revert cd4eacf`。
+
+- **剩余风险与下一轮候选（Round 2）**：
+  1. 本轮尚未在 RTX 5070 实机跑 DH 64 区块河谷静止/飞行帧时间 P50/P95/P99 与河道蓝点连续帧复测（交 Codex 在独立副本执行）。
+  2. 下一轮可继续：
+     - **D-2**：实机或带诊断开关统计 Angelica Pass 0/1 与实体深度遮罩实际绘制/回退次数，核查 `drawAngelicaOpaqueTerrain` 在 DH + DLSS 下 `retainedTerrainColorForDirectOutput` 是否可进一步减少非必要宿主色写入（需严格保底色与方块实体兼容）。
+     - **D-3**：审计 `DistantScene.Rim.include`（每帧可见瓦片 × 64 扇区循环）与 `TerrainFaceLayers` / `TerrainDecals` 区块上传 CPU 热点。
+     - **D-4**：审计 `WorldCamera` / `WorldEntityCapture.currentSurface()` 在大量 TESR/实体帧中的重复 GLSM 状态查询与每部件临时 `EntitySurface`/`Surface` 对象分配。
+
+---
+
+# 历史专题记录：Gemini 透明材质专项开发进度 (`GEMINI_PROGRESS.md`)
 
 - **开发基准提交**：`3ecc39590e8fed3ccb0d26d5b463d4c918b209a7` (`codex/renderer-next`)
 - **独立 Worktree**：`G:\work\rtx-remix-gtnh-translucent`

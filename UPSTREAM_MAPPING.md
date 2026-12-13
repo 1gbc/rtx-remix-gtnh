@@ -1,5 +1,13 @@
 # 上游源码映射与差异审计
 
+## DH 性能与渲染回归优化 Round 1（2026-12-13）
+
+- **Upstream Reference** NVIDIA `rtx-remix-minecraft` `main` `40584e2c5b849806b9c63341bac8b919dbe71b93`、发行配对 `v0.1.1`（`7d2ba9f18415a6b518b9824a3b8faa79da0d96ac` / Runtime `a00da12a` / C API `0.16.1`）、Angelica `2.2.43`（`2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6` / Celeritas `2.5.14-GTNH`）、Distant Horizons Forge17 `preview8-rple-biomes`。
+- **Reference Files** 上游 `renderer-core/src/com/nvidia/rtxremix/minecraft/terrain/ColumnPublicationOrchestrator.java#submitDirtyBuilds`、`TerrainAssetRetirementQueue`、`WorldRendererMixin#rtxremix$skipVanillaTerrainLayer`；本地 `DistantScene.java#draw,build,sameClip,surface`、`GeometryDepthMask.java#renderDistantWater`、`TerrainComposite.java#distantWaterFront,setSectionColorCoverage,draw`、`RemixSession.java#wantsAngelicaEntityDepthOnly,resetTerrainState`、`TerrainScene.java#upload,uploadLayer,uploadTranslucentFallback`。
+- **Porting Strategy** B/C/E 混合。保留上游原子发布与退役预算边界，将 `DistantScene` 改为预算预检 + 过期实例即时隐藏 + 候选水面遮罩与网格原子交换（局部遮罩失败仅降级该瓦片远水），并引入扁平 `int[]` `PieceList`、仅待建队列排序与可复用离堆暂存区；将已验证的 `GeometryDepthMask.TranslucentMask` 复用扩展至 `renderDistantWater`（增加 `farPlane` 与对象身份失效）；在 `TerrainComposite` / `RemixSession` / `TerrainScene` 消除冗余同步 FBO 查询、`glActiveTexture` 保存、`glNamedBufferData` 重分配及多次上传流遍历。
+- **Required Differences** 1.7.10 DH 缓冲与宿主深度分离，需保留圆形裁剪、远水独立深度遮罩、`distantWaterFront` 降分辨率 Y 翻转射线中心对齐及同帧 GPU 证明回退；所有原有 200 万面驻留、6.4 万源面预算、2048 格远平面与第 8/9 版修复保持不变。
+- **Tests** `codex/gemini-dh-performance`（`52082cd`..`cd4eacf`）离线 `./.local/Run-DhChecks.ps1` 通过：290/290 JVM 单测通过（新增 7 项确定性 DH 生命周期/预算/失败/飞行测试），RTX 5070 OpenGL 4.5 Core & Compatibility `RenderOwnershipProbe` 全项通过（含远水遮罩 6 项失效回归）；80 帧高速飞行基准堆分配 −98.2%、CPU −16.9%。RTX 5070 游戏内实机帧时间与蓝点对照交由 Codex 复测，详见 [交接记录](GEMINI_HANDOFF.md)。
+
 ## Pass 0 实体提前采集对照
 
 ### 基础机器和批次回退

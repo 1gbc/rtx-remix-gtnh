@@ -1,5 +1,40 @@
 # Gemini → Codex 专项开发交接文档 (`GEMINI_HANDOFF.md`)
 
+## 2026-12-13 · DH 性能与渲染回归优化 Round 1：`codex/gemini-dh-performance`（基于 `e305de1` / 第 9 版 `87b55a4`）
+
+- **独立仓库 / 分支**：`D:/workmainGemini/rtx-remix-gtnh-dh-performance`（`codex/gemini-dh-performance`，未修改其他工作区、Test 实例、配置或存档）
+- **4 个代码提交（A → B → C → D，可逐项独立回退）**：
+  1. `52082cd` — *Stage DH tile rebuilds atomically and avoid rebuilding empty interior clips*（Task A）
+  2. `14beee6` — *Cache static distant water depth masks and align reduced-depth ray center*（Task B）
+  3. `9f44e94` — *Eliminate DH flight Piece allocations, sort only rebuild queue, and reuse scratch buffers*（Task C）
+  4. `cd4eacf` — *Eliminate redundant per-entity FBO checks, GL state round-trips, and TerrainScene upload scans*（Task D）
+- **上游参考与差异分类（按 `AGENTS.md`）**：
+  - **Upstream Reference**：NVIDIA `rtx-remix-minecraft` `main` `40584e2c5b849806b9c63341bac8b919dbe71b93`（发行配对 `v0.1.1` `7d2ba9f18415a6b518b9824a3b8faa79da0d96ac` / Runtime `a00da12a` / C API `0.16.1`）；GTNH `Angelica` `2.2.43` `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`（Celeritas `2.5.14-GTNH`）；`DistantHorizons` Forge17 `preview8-rple-biomes`。
+  - **Reference Files**：上游 `ColumnPublicationOrchestrator.java#submitDirtyBuilds`、`TerrainAssetRetirementQueue`、`WorldRendererMixin#rtxremix$skipVanillaTerrainLayer`；本地 `DistantScene.java`、`GeometryDepthMask.java`、`TerrainComposite.java`、`RemixSession.java`、`TerrainScene.java`。
+  - **Porting Strategy / Required Differences**：
+    - Task A/C（E 类 GTNH/DH 特有适配）：沿用上游原子发布 + 退役队列预算约束语义，适配 DH 1.7.10 单块顶点缓冲裁剪与水面深度遮罩；保持 200 万面驻留、6.4 万源面预算与 2048 格远平面不变。
+    - Task B（C/E 类）：将本地已验收的 `GeometryDepthMask.TranslucentMask` 静止遮罩复用扩展到 `renderDistantWater`（增加 `farPlane` 失效维与对象身份校验），并修正降分辨率 `remixDepth` Y 翻转射线中心对齐；保留 `@Lwjgl3Aware` 与 `-Drtxremix.gtnh.reuseTranslucentMasks=false` 回退开关。
+    - Task D（B/C 类）：仅消减冗余 GL 同步查询、DSA 状态保存、缓冲重分配及上传重复遍历，保留同帧 GPU 证明、宿主深度/颜色回退与所有视觉路径不变。
+- **离线与离屏验证结果（未启动游戏）**：
+  - `./.local/Run-DhChecks.ps1` → **`EXIT=0`**
+  - **JVM 单元测试**：**290/290 全部通过**（`root=200`, `:renderer-core=90`，0 failures / 0 errors，较基线 283 新增 7 项确定性回归与飞行压力测试；含 `FakeRendererScene` 零 GL 生命周期夹具）。
+  - **Task C 80 帧高速往返飞行基准**（120 瓦片 × 240 面，1,105 次建网）：堆分配 **`96,525 KiB → 1,708 KiB`（−98.2%）**，水面位置离堆缓冲分配 **`1,008 → 10`（测量区间 1 次，reset 后零泄漏）**，CPU 耗时 **`300.3 ms → 249.6 ms`（−16.9%）**。
+  - **RTX 5070 / OpenGL 4.5 `RenderOwnershipProbe`**（Core + Compatibility Profile）：**全项 PASS**，含新增 `verifyDistantWaterMaskReuse()`（覆盖负坐标远水光栅化、静止复用、以及 `farPlane` / 相机移动 / 同 GL 缓冲号替换对象身份 / 尺寸变化 / 非标准 `glDepthRange` / `invalidateCache` 六项失效）。
+  - **正式 `reobfJar` SHA-256**：`CC971855959414DC5F7E26072431656FCFE91425B87626F6AA2558CD10A70FDA`
+- **请 Codex 复核与 RTX 5070 实机复测清单（独立副本，关闭帧生成）**：
+  1. **代码交叉审查**：核对 `DistantScene.java`（原子预备与局部水面降级、`interior`/`emptySource` 裁剪、扁平 `PieceList` 与内联水 UV）、`GeometryDepthMask.java`（`renderDistantWater` 缓存失效维度）、`TerrainComposite.java`（`distantWaterFront` 射线中心 Y 翻转与 `glGetIntegeri` DSA 恢复）、`RemixSession.java`（`wantsAngelicaEntityDepthOnly` 短路）和 `TerrainScene.java`（单遍 `groupMask` 预扫描）。
+  2. **视觉回归对照**（固定近景 11 + DH 64 区块河谷，同机位 `87b55a4` vs `cd4eacf`，DLSS Performance 与 DLSS Quality 2/3 缩放及原生深度）：
+     - 固定机位连续 30 帧检查河道高饱和蓝点、河岸接缝、天际线与远水倒影；
+     - 连续跨正负区块边界 + 快速 180° 转头 + 抬头空帧 + 入水/出水切换，确认无过期远水穿岸、无残影实例、无卡顿毛刺；
+     - 切维度与 `F3+T` 资源重载，核对显存与句柄回落。
+  3. **性能 A/B 实测**（关闭 FG，轮换基线/候选顺序，记录实际颜色与深度分辨率）：
+     - 静止稳态（待队列归零）：对比 `renderDistantWater` 复用命中率及整帧 P50/P95/P99；
+     - 高速往返飞行：对比 P95/P99 帧时间、GC 暂停、区块上传量与显存峰值；
+     - GTNH 工业基地（多实体/箱子/TESR）：对比 `wantsAngelicaEntityDepthOnly` 去除同步 FBO 查询前后的主线程 CPU 帧时间。
+- **下一轮待推进项（Round 2）**：见 `GEMINI_PROGRESS.md` 顶部 D-2 / D-3 / D-4。
+
+---
+
 2026-12-12 请复查 AngelicaBufferSource.drawLayer 的条件绘制范围、独立猪纹理层、资源重载和 GT 基础机器识别。检查扩展渲染器能否共用同一层。未合入。
 
 2026-12-12 请复核实体直出的模型跳过边界、原生输出证明、资源失效与延迟批处理。仅限独立分支实验。
