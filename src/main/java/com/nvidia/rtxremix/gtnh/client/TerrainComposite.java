@@ -72,6 +72,8 @@ final class TerrainComposite implements AutoCloseable {
             uniform vec2 rimCenter;
             uniform sampler2D lodDepth;
             uniform sampler2D lodColor;
+            uniform sampler2D distantWaterDepth;
+            uniform bool hasDistantWater;
             uniform float lodRadius;
             uniform vec4 lodSun;
             uniform vec2 lodProjection;
@@ -359,6 +361,13 @@ final class TerrainComposite implements AutoCloseable {
                 return hasTerrainPreview && depth == texelFetch(terrainPreviewDepth, pixel, 0).r
                         && any(notEqual(colorAtCheckpoint, texelFetch(terrainPreviewColor, pixel, 0)));
             }
+            bool sameWaterFront(float raster, float mask) {
+                // Two independently rasterized D24 planes can differ by a few
+                // representable steps, magnified by perspective at the chunk edge.
+                if (abs(raster - mask) <= 3.0 / 16777215.0) return true;
+                float distance = viewDepth(mask);
+                return abs(viewDepth(raster) - distance) <= max(0.006, distance * 0.0004);
+            }
             float visibleWater(vec2 point) {
                 if (deferredWater) {
                     ivec2 size = textureSize(waterMask, 0);
@@ -372,8 +381,7 @@ final class TerrainComposite implements AutoCloseable {
                 float opaque = texture(opaqueDepth, point).r;
                 if (!surface(water) || nearest >= opaque
                         || opaque + 0.0000002 < texture(terrainBeforeEntities, point).r) return 1.0;
-                float distance = viewDepth(water);
-                if (abs(viewDepth(nearest) - distance) > max(0.006, distance * 0.0004)) return 1.0;
+                if (!sameWaterFront(nearest, water)) return 1.0;
                 return water;
             }
             float visiblePhysicalSurface(ivec2 pixel, float surfaceDepth, bool glass) {
@@ -390,7 +398,7 @@ final class TerrainComposite implements AutoCloseable {
                     float tolerance = max(0.006, distance * 0.0004);
                     float afterDistance = viewDepth(after);
                     if (after >= before || (glass ? afterDistance < distance - tolerance
-                            : abs(afterDistance - distance) > tolerance)) return 1.0;
+                            : !sameWaterFront(after, surfaceDepth))) return 1.0;
                 }
                 if (hasTranslucentFallback && texelFetch(translucentFallbackDepth, pixel, 0).r < before) return 1.0;
                 vec4 beforeColor = texelFetch(beforeWaterColor, pixel, 0);
@@ -653,17 +661,48 @@ final class TerrainComposite implements AutoCloseable {
                 if (layer.a <= 0.0) return lit;
                 return mix(lit, layer.rgb, weight * 0.88);
             }
-            vec3 scatterWater(vec3 rayColor, float water) {
+            vec3 scatterWaterColumn(vec3 rayColor, float thickness) {
                 if (waterView.w <= 0.0) return rayColor;
                 vec3 view = vec3((uv * 2.0 - 1.0) * projectionSpread, 1.0);
                 float rayLength = length(view);
                 float incidence = clamp(-dot(view, waterView.xyz) / rayLength, 0.0, 1.0);
-                float bottom = texture(opaqueDepth, uv).r;
-                float path = surface(bottom) ? max(0.0, viewDepth(bottom) - viewDepth(water)) * rayLength : 24.0;
+                float path = thickness < 0.0 ? 24.0 : thickness * rayLength;
                 // Accumulate scattered daylight through the water column and retain grazing reflections.
                 float scattering = 0.26 * waterScatteringScale * waterView.w * (1.0 - exp(-0.22 * path))
                     * smoothstep(0.02, 0.52, incidence);
                 return mix(rayColor, vec3(0.29, 0.36, 0.42) * waterView.w, scattering);
+            }
+            vec3 scatterWater(vec3 rayColor, float water) {
+                float bottom = texture(opaqueDepth, uv).r;
+                return scatterWaterColumn(rayColor, surface(bottom) ? max(0.0, viewDepth(bottom) - viewDepth(water)) : -1.0);
+            }
+            // Transmitted rays can hit the bed or sky. Only the submitted water mesh
+            // authorizes this test, never a DH color or a neighboring land pixel.
+            bool distantWaterHit(float lod, float raw, vec3 rgb, out vec3 result) {
+                if (!hasDistantWater || raw <= 0.0) return false;
+                float d = texelFetch(distantWaterDepth, ivec2(gl_FragCoord.xy), 0).r;
+                if (!surface(d)) return false;
+                float front = remixFarPlane / (remixFarPlane - d * (remixFarPlane - 1.0));
+                vec3 view = vec3((uv * 2.0 - 1.0) * projectionSpread, 1.0);
+                float dy = -dot(view, waterView.xyz);
+                if (dy <= 0.0) return false;
+                // DH tops are 1/9 + 0.02 blocks higher. Stop at foreground banks.
+                if (lod > 0.0 && (front - lod) * dy > 0.22) return false;
+                float hit = remixViewDepth(raw);
+                // At low depth resolution compare against the same plane at the
+                // actual ray center, never expand the tolerance across a shoreline.
+                if (raw < 1.0 && hit < front - depthTolerance(front)) {
+                    vec2 size = vec2(textureSize(remixDepth, 0));
+                    vec2 center = (floor(uv * size) + 0.5) / size;
+                    float nearby = texture(distantWaterDepth, center).r;
+                    if (!surface(nearby)) return false;
+                    float other = remixFarPlane / (remixFarPlane - nearby * (remixFarPlane - 1.0));
+                    float slope = -dot(vec3((center * 2.0 - 1.0) * projectionSpread, 1.0), waterView.xyz);
+                    if (abs(other * slope - front * dy) > 0.15 || hit < other - depthTolerance(other)) return false;
+                }
+                float column = lod > front + 0.25 ? lod - front : -1.0;
+                result = applyAerialPerspective(scatterWaterColumn(rgb, column), front);
+                return true;
             }
             void main() {
                 vec2 tracedUv = vec2(uv.x, 1.0 - uv.y);
@@ -684,6 +723,12 @@ final class TerrainComposite implements AutoCloseable {
                     float hostDepth = earlyPass0 ? rayDepth : texelFetch(terrainDepth, pixel, 0).r;
                     if (!earlyPass0 && lodRadius > 0.0 && !surface(hostDepth)) {
                         float z = lodViewDepth(uv);
+                        vec3 wet;
+                        if (distantWaterHit(z, rayDepthRaw, rgb, wet)) {
+                            color = vec4(wet, 1.0);
+                            gl_FragDepth = hostDepth;
+                            return;
+                        }
                         if (z > 0.0 && lodCylinder(z) >= 0.4 * lodRadius) {
                             bool tracedLod = distantRtxStart > 0.0 && surface(rayDepthRaw) && lodMatches(remixViewDepth(rayDepthRaw));
                             if (tracedLod) {
@@ -795,6 +840,11 @@ final class TerrainComposite implements AutoCloseable {
                 // Preserve host ownership before resolving the independent DH layer.
                 if (lodRadius > 0.0 && coveredTerrain && !surface(rasterDepth)) {
                     float z = lodViewDepth(uv);
+                    vec3 wet;
+                    if (distantWaterHit(z, tracedRaw, readRemixColor(tracedUv), wet)) {
+                        color = vec4(wet, 1.0);
+                        return;
+                    }
                     if (z > 0.0 && lodCylinder(z) >= 0.4 * lodRadius) {
                         bool tracedLod = distantRtxStart > 0.0 && surface(tracedRaw) && lodMatches(remixViewDepth(tracedRaw));
                         if (tracedLod) {
@@ -952,11 +1002,14 @@ final class TerrainComposite implements AutoCloseable {
     private final boolean[] enabled = new boolean[CAPABILITIES.length];
     private final boolean compatibilityProfile =
             (glGetInteger(GL_CONTEXT_PROFILE_MASK) & GL_CONTEXT_COMPATIBILITY_PROFILE_BIT) != 0;
+    private static final int LOD_WATER_UNIT = 21;
     private static final int LOD_COLOR_UNIT = 20;
+    private int distantWaterTexture;
+    private final int hasDistantWater;
     private static final int LOD_UNIT = 19;
     private static final int SECTION_TEXTURE_UNIT = 18;
-    private final int[] textureBindings = new int[LOD_COLOR_UNIT + 1];
-    private final int[] samplerBindings = new int[LOD_COLOR_UNIT + 1];
+    private final int[] textureBindings = new int[LOD_WATER_UNIT + 1];
+    private final int[] samplerBindings = new int[LOD_WATER_UNIT + 1];
     private final int[] viewport = new int[4];
     private final CompositeDepthFrame<CompositeDepthFrame.Target> frameDepth;
     private final int program;
@@ -1095,6 +1148,8 @@ final class TerrainComposite implements AutoCloseable {
         hostTerrainColor = glGetUniformLocation(program, "hostTerrainColor");
         glProgramUniform1i(program, glGetUniformLocation(program, "lodDepth"), LOD_UNIT);
         glProgramUniform1i(program, glGetUniformLocation(program, "lodColor"), LOD_COLOR_UNIT);
+        glProgramUniform1i(program, glGetUniformLocation(program, "distantWaterDepth"), LOD_WATER_UNIT);
+        hasDistantWater = glGetUniformLocation(program, "hasDistantWater");
         lodSun = glGetUniformLocation(program, "lodSun");
         lodRadiusUniform = glGetUniformLocation(program, "lodRadius");
         lodProjection = glGetUniformLocation(program, "lodProjection");
@@ -1430,6 +1485,7 @@ final class TerrainComposite implements AutoCloseable {
     void setRemixFarPlane(float farPlane) { remixFar = Float.isFinite(farPlane) && farPlane > 0f ? farPlane : 0f; }
 
     void discardTerrainPreview() {
+        distantWaterTexture = 0;
         lodRadius = 0f;
         lodColor = 0;
         lodDepth = 0;
@@ -1553,6 +1609,11 @@ final class TerrainComposite implements AutoCloseable {
         }
     }
 
+    void distantWater(int texture, CameraInfoParameterizedEXT camera, float daylight, float scattering) {
+        distantWaterTexture = texture;
+        setWaterView(camera, daylight, scattering);
+    }
+
     private void setWaterView(CameraInfoParameterizedEXT camera, float daylight, float scattering) {
         glProgramUniform4f(program, waterView, camera.right.y, camera.up.y, camera.forward.y, daylight);
         glProgramUniform1f(program, waterScatteringScale, scattering);
@@ -1586,6 +1647,8 @@ final class TerrainComposite implements AutoCloseable {
                 && glIsTexture(lodColor);
         boolean useLod = (distantStart > 0f || layers) && lodDepth != 0 && glIsTexture(lodDepth);
         if (useLod && layers) usedUnits |= 1 << LOD_COLOR_UNIT;
+        boolean wetLod = useLod && layers && distantStart > 0 && distantWaterTexture != 0 && glIsTexture(distantWaterTexture);
+        if (wetLod) usedUnits |= 1 << LOD_WATER_UNIT;
         if (useLod) usedUnits |= 1 << LOD_UNIT;
         if (useSections) usedUnits |= (1 << SECTION_TEXTURE_UNIT);
         if (preserveRaster) usedUnits |= (1 << 10) | (1 << 11);
@@ -1716,6 +1779,8 @@ final class TerrainComposite implements AutoCloseable {
             boolean fade = keepLods && ownedTerrain && terrainPreview != TerrainPreview.DEPTH_ONLY;
             glProgramUniform1f(program, distantRtxStart, keepLods && useLod ? distantStart : 0f);
             glProgramUniform1f(program, lodRadiusUniform, keepLods && useLod && layers ? lodRadius : 0f);
+            glProgramUniform1i(program, hasDistantWater, wetLod && keepLods ? 1 : 0);
+            if (wetLod) glBindTextureUnit(LOD_WATER_UNIT, distantWaterTexture);
             if (useLod) {
                 if (layers) glBindTextureUnit(LOD_COLOR_UNIT, lodColor);
                 glBindTextureUnit(LOD_UNIT, lodDepth);

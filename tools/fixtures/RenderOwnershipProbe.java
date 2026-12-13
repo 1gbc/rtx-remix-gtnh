@@ -1301,6 +1301,27 @@ final class RenderOwnershipProbe {
                         "distant DH mountain at 600m beyond host far plane stays RTX-lit");
                 require(readColor(WIDTH - 1) == HOST_BACKGROUND,
                         "open sky stays host sky under extended Remix far plane");
+                int wetMask = texture(GL_R32F);
+                try {
+                    float[] wetDepth = new float[WIDTH];
+                    Arrays.fill(wetDepth, 1f);
+                    wetDepth[WIDTH - 3] = (remixFar - remixFar / 600f) / (remixFar - 1f);
+                    depths(wetMask, wetDepth);
+                    composite.distantWater(wetMask, CameraInfoParameterizedEXT.builder().forward(0,-0.6f,0.8f)
+                            .right(1,0,0).up(0,0.8f,0.6f).build(), 0f, 1f);
+                    for (int frame = 0; frame < 12; frame++) {
+                        reduced[9] = frame % 2 == 0 ? 1f : (remixFar - remixFar * dhNear / 640f) / (remixFar - dhNear);
+                        depths(reducedDepth, reduced);
+                        colors(hostColor, host);
+                        depths(hostDepth, raster);
+                        require(composite.drawTerrain(target, rayColor, reducedDepth, dhNear, hostFar, false, 0, 0, null,
+                                true, true, null, false, direct) && readColor(WIDTH - 3) == RTX
+                                && readDepth(WIDTH - 3) == 1f, "DH water keeps RTX across sky and riverbed rays");
+                    }
+                    composite.distantWater(0, CameraInfoParameterizedEXT.builder().build(), 0f, 0f);
+                } finally {
+                    glDeleteTextures(wetMask);
+                }
                 Arrays.fill(raster, nearHostDepth);
                 float[] nativeHits = new float[WIDTH];
                 Arrays.fill(nativeHits, nearRemixDepth);
@@ -2011,6 +2032,24 @@ final class RenderOwnershipProbe {
                     require(composite.drawTerrain(target, rtxColor, lowResolutionDepth, 0.05f, 256f, false,
                             0, 0, null, false, true, null, false) && readColor(11) == RTX,
                             "reduced ray still owns continuous sloped DH land");
+                    int wetMask = texture(GL_R32F);
+                    try {
+                        Arrays.fill(samples, 7.539045f / 85f - 0.0052059665f);
+                        samples[9] = 7.539045f / 45f - 0.0052059665f;
+                        depths(fullLod, samples);
+                        Arrays.fill(samples, (256f - 256f / 85f) / 255f);
+                        samples[10] = 1f;
+                        depths(wetMask, samples);
+                        composite.distantWater(wetMask, CameraInfoParameterizedEXT.builder().forward(0,-0.6f,0.8f)
+                                .right(1,0,0).up(0,0.8f,0.6f).build(), 0f, 1f);
+                        colors(hostColor, host);
+                        require(composite.drawTerrain(target, rtxColor, lowResolutionDepth, 0.05f, 256f, false,
+                                0, 0, null, false, true, null, false) && readColor(11) == RTX
+                                && readColor(10) != RTX && readColor(9) != RTX && readColor(12) == HOST_OVERLAY,
+                                "DH hybrid transmission is confined to water and respects bank and overlay");
+                    } finally {
+                        glDeleteTextures(wetMask);
+                    }
                 } finally {
                     glDeleteTextures(fullLod);
                 }

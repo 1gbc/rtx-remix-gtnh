@@ -8,6 +8,28 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class DistantSceneTest {
     @Test
+    void waterMaskUsesClippedTopAndNativeWaterHeight() {
+        var data = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN);
+        for (int i = 0; i < 4; i++) {
+            data.putShort(16*i, (short)(i == 0 || i == 3 ? 0 : 32));
+            data.putShort(16*i+2, (short)64);
+            data.putShort(16*i+4, (short)(i < 2 ? 0 : 64));
+        }
+        var piece = new DistantScene.Piece(0, 8, 16, 12, 24);
+        var vertices = java.nio.FloatBuffer.allocate(18);
+        DistantScene.writeWaterDepth(data, piece, vertices);
+        assertEquals(0, vertices.position());
+        data.put(13, (byte)1);
+        DistantScene.writeWaterDepth(data, piece, vertices);
+        assertEquals(18, vertices.position());
+        for (int i = 0; i < 18; i += 3) {
+            assertTrue(vertices.get(i) == 8 || vertices.get(i) == 16);
+            assertEquals(64f - 1f/9f - 0.02f, vertices.get(i+1), 1e-5f);
+            assertTrue(vertices.get(i+2) == 12 || vertices.get(i+2) == 24);
+        }
+    }
+
+    @Test
     void onlyDrawnSurfaceCellsCoverTheirOwnPartOfTheRim() {
         var rim = new DistantScene.Rim();
         rim.begin(-128, 64, 128);

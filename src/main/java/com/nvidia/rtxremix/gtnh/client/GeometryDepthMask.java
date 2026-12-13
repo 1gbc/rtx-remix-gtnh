@@ -599,6 +599,19 @@ final class GeometryDepthMask implements AutoCloseable {
         });
     }
 
+    int renderDistantWater(int width, int height, SceneCamera camera, List<TerrainScene.DepthGeometry> water) {
+        if (water.isEmpty()) return 0;
+        // Preserve raster X/Y/W. A 1-block near plane keeps 24-bit depth precise out to the Remix far plane.
+        float far = camera.parameters().farPlane;
+        float a = (far + 1f) / (far - 1f);
+        var p = new Matrix4f(camera.rasterProjection());
+        p.m02(a * p.m03()).m12(a * p.m13()).m22(a * p.m23()).m32(a * p.m33() - 2f * far / (far - 1f));
+        return render(width, height, false, () -> {
+            setTransform(p);
+            drawSections(camera, water, false);
+        });
+    }
+
     private void drawSections(SceneCamera camera, List<TerrainScene.DepthGeometry> geometry, boolean cullSections) {
         for (var mesh : geometry) {
             camera.rasterOffset(mesh.x(), mesh.y(), mesh.z(), rasterOffset);

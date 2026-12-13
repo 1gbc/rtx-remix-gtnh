@@ -729,3 +729,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy**　B 类保留 7281f6f 的分区与实体缓存、批量形状遮罩、直接输出和远景网格。DistantScene 在提交前按上一帧显示列表隐藏本帧缺席的实例，独立保留上传缓存。保留圆形裁剪、分层水材质、近处优先和 RTX 命中颜色。
 - **Required Differences**　E 类。上游直接跳过原版地形，Forge17 同时有宿主、DH 与 RTX 三套深度。离屏复现一个 126.5 格邻点覆盖 85 格前景，以及天空漏射把墙面 0.9 深度写为 1。按当前像素视深判定，低分辨率只允许连续坡度估计。直接输出在墙面漏射时保留深度，原分辨率有宿主颜色时也保留颜色。64 个方向的陆地和水面覆盖只影响接缝渐变。待统一可见性与深度来源后可移除该桥接。
 - **Tests**　DistantSceneTest、RenderOwnershipProbe 与存档副本结果见 BENCHMARKS.md。Codex 已复核 Gemini 基线并修正上述两项复现问题，后续修改待独立复核。
+
+### DH 远水与近景透射（2026-12-13）
+
+- **Upstream Reference**　NVIDIAGameWorks/rtx-remix-minecraft aa66389ca5bcabfb5cfaed12b9ce3f6c05cfaa19，发行配对 v0.1.1 7d2ba9f18415a6b518b9824a3b8faa79da0d96ac 和 Runtime a00da12a，公开 dxvk-remix d454fd0814f84cfd92390469da998732fea20c02，Angelica 2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6，DH 同上节。
+- **Reference Files**　rtxremix-java/src/com/nvidia/rtxremix/MaterialInfoTranslucentEXT.java 的透射和折射属性，WorldRendererMixin.rtxremix$skipVanillaTerrainLayer，Angelica MixinRenderGlobal.sortAndRender。对照本地 TerrainScene.distantWater、applyWaterTexcoords、GeometryDepthMask.drawSections、TerrainComposite.waterColor。
+- **Porting Strategy**　B 类。复用近景的水材质、波纹 UV、遮罩绘制和水柱散射函数。仅采集已提交的 DH 水面顶面，按相同的裁剪和高度偏移缓存深度几何，随网格释放。
+- **Required Differences**　E 类。原版视锥以外无法用宿主水面深度，还可能看到透射后的河床或天空。沿用宿主投影的 XYW，用 1 格近面和 RTX 远面生成独立遮罩。仅在无宿主前景、DH 未遮挡、实际存在水面的像素接受透射。低分辨率下须核对射线中心水面高度。河底不可用时复用近景无底散射距离。统一深度可覆盖 DH 后应去掉额外遮罩。
+- **Tests**　DistantSceneTest 验证水平顶面和裁剪，RenderOwnershipProbe 验证 600 格处透射与天空交替、河岸遮挡和后绘制覆盖。实机见 BENCHMARKS.md。待独立复核。

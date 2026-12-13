@@ -641,11 +641,15 @@ public final class TerrainScene {
     }
 
     private static DepthGeometry createDepthGeometry(TerrainSection section, FloatBuffer positions) {
+        return createDepthGeometry(section.x(), section.y(), section.z(), positions);
+    }
+
+    public static DepthGeometry createDepthGeometry(int x, int y, int z, FloatBuffer positions) {
         int buffer = glCreateBuffers();
         if (buffer == 0) throw new IllegalStateException("Unable to allocate terrain depth geometry");
         try {
             glNamedBufferStorage(buffer, positions, 0);
-            return new DepthGeometry(buffer, positions.remaining() / 3, section.x(), section.y(), section.z());
+            return new DepthGeometry(buffer, positions.remaining() / 3, x, y, z);
         } catch (RuntimeException | LinkageError error) {
             try {
                 glDeleteBuffers(buffer);
@@ -717,7 +721,7 @@ public final class TerrainScene {
         }
     }
 
-    private static void freeDepthGeometry(DepthGeometry geometry) {
+    public static void freeDepthGeometry(DepthGeometry geometry) {
         glDeleteBuffers(geometry.buffer());
     }
 

@@ -232,6 +232,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private GeometryDepthMask machineMask;
     private final GeometryDepthMask.ShapeBatch submittedShapes = new GeometryDepthMask.ShapeBatch();
     private GeometryDepthMask leafMask;
+    private GeometryDepthMask distantWaterMask;
+    private boolean distantWaterFailed;
     private boolean leafMaskFailed;
     private String[] roomBloomBaseline;
     private static final boolean DIAGNOSTICS = Boolean.getBoolean("rtxremix.gtnh.diagnostics");
@@ -1044,6 +1046,16 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                     && directTerrainCoverage.test(terrain::coversOpaque)) {
                 output = TerrainComposite.WorldOutput.DIRECT_IF_COVERED;
                 directOutputCandidates++;
+            }
+        }
+        if (!distantWaterFailed && !distantScene.waterMasks().isEmpty()) {
+            try {
+                if (distantWaterMask == null) distantWaterMask = new GeometryDepthMask();
+                int front = distantWaterMask.renderDistantWater(target.width(), target.height(), camera, distantScene.waterMasks());
+                composite.distantWater(front, params, waterDaylight(Minecraft.getMinecraft()), number(Option.WATER_SCATTERING) / 100f);
+            } catch (RuntimeException | LinkageError error) {
+                distantWaterFailed = true;
+                RemixClient.LOG.warn("RTX distant water mask unavailable, retaining DH fallback", error);
             }
         }
         if (!composite.drawTerrain(target, interop.getTexture(), interop.getDepthTexture(), params.nearPlane,
@@ -2458,6 +2470,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 () -> { if (fallbackTranslucencyMask != null) fallbackTranslucencyMask.close(); },
                 () -> { if (machineMask != null) machineMask.close(); },
                 () -> { if (leafMask != null) leafMask.close(); },
+                distantScene::reset, () -> { if (distantWaterMask != null) distantWaterMask.close(); },
                 () -> { if (atmosphere != null) atmosphere.close(); },
                 weather::close, underwaterLook::close, () -> { if (weatherLook != null) weatherLook.restore(); },
                 composite::close, interop::destroy,

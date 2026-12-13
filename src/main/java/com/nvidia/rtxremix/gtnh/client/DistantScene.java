@@ -11,6 +11,7 @@ import com.nvidia.rtxremix.core.RemixMaterialStore.Material;
 import com.nvidia.rtxremix.core.RemixMeshStore.Mesh;
 import com.nvidia.rtxremix.core.RendererScene;
 import com.nvidia.rtxremix.core.SceneCamera;
+import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import net.minecraft.world.World;
 
 import java.nio.ByteBuffer;
@@ -20,6 +21,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 
 /** Native Remix draws for the visible DH buffers. Leave unmatched/over-budget surfaces to DH. */
+@Lwjgl3Aware
 final class DistantScene {
     static final int DEFAULT_MAX_QUADS = 2_000_000;
     private static final int MAX_QUADS = Math.max(64_000, Math.min(4_000_000,
@@ -36,6 +38,10 @@ final class DistantScene {
     private Material ground;
     private int frame, resident, logged;
     private final List<Tile> shown = new ArrayList<>();
+    private final List<TerrainScene.DepthGeometry> waterMasks = new ArrayList<>();
+    private static final float WATER_OFFSET = 1f / 9f + 0.02f;
+    private static final int[] TRIANGLES = {0, 1, 2, 0, 2, 3};
+    List<TerrainScene.DepthGeometry> waterMasks() { return waterMasks; }
     private final Rim rim = new Rim();
     private boolean failed;
 
@@ -47,6 +53,7 @@ final class DistantScene {
         int cell;
         long landCells, waterCells;
         Mesh mesh;
+        TerrainScene.DepthGeometry waterMask;
 
         Tile(byte[] data, int x, int y, int z) {
             this.data = data;
@@ -62,6 +69,7 @@ final class DistantScene {
     }
 
     void begin() {
+        waterMasks.clear();
         frame++;
         visible.clear();
         if ((frame & 3) != 0) return;
@@ -88,6 +96,8 @@ final class DistantScene {
     }
 
     void reset() {
+        for (Tile tile : cache.values()) releaseWater(tile);
+        waterMasks.clear();
         // RendererScene.clearTerrain has already released the mesh store.
         cache.clear();
         visible.clear();
@@ -97,6 +107,7 @@ final class DistantScene {
     }
 
     void hideAll() {
+        waterMasks.clear();
         hidePrevious(true);
     }
 
@@ -109,7 +120,13 @@ final class DistantScene {
         shown.clear();
     }
 
+    private static void releaseWater(Tile tile) {
+        if (tile.waterMask != null) TerrainScene.freeDepthGeometry(tile.waterMask);
+        tile.waterMask = null;
+    }
+
     private void release(Tile tile) {
+        releaseWater(tile);
         if (tile.mesh != null) {
             tile.mesh.retire();
             resident -= tile.quads;
@@ -131,6 +148,7 @@ final class DistantScene {
     }
 
     boolean draw(SceneCamera camera, int chunks, TerrainScene terrain, World world) {
+        waterMasks.clear();
         hidePrevious(failed);
         if (failed || visible.isEmpty()) return false;
         int cx = ((int)Math.floor(camera.eyeX()) >> 4) * 16 + 8;
@@ -170,6 +188,7 @@ final class DistantScene {
                 tile.mesh.show(placement, InstanceCategoryBit.IGNORE_BAKED_LIGHTING, terrain.distantBlend(),
                         originX, originZ);
                 shown.add(tile);
+                if (tile.waterMask != null) waterMasks.add(tile.waterMask);
                 rim.include(tile.x, tile.z, tile.cell, tile.landCells, tile.waterCells);
                 drawn += tile.quads;
                 wet += tile.wet;
@@ -394,6 +413,18 @@ final class DistantScene {
             tile.wet = liquid;
             tile.quads = solid + liquid;
             resident += tile.quads;
+            if (liquid > 0) {
+                var positions = org.lwjgl.system.MemoryUtil.memAllocFloat(liquid * 18);
+                try {
+                    for (var faces : List.of(lake, coldLake, swampLake)) {
+                        for (Piece piece : faces) writeWaterDepth(data, piece, positions);
+                    }
+                    if (positions.position() > 0)
+                        tile.waterMask = TerrainScene.createDepthGeometry(tile.x, tile.y, tile.z, positions.flip());
+                } finally {
+                    org.lwjgl.system.MemoryUtil.memFree(positions);
+                }
+            }
         }
         tile.clipX = cx;
         tile.clipZ = cz;
@@ -411,6 +442,16 @@ final class DistantScene {
         return 0xff000000 | ((abgr & 255) << 16) | (abgr & 0xff00) | ((abgr >>> 16) & 255);
     }
 
+    static void writeWaterDepth(ByteBuffer data, Piece p, java.nio.FloatBuffer positions) {
+        if (data.get(p.base + 13) != 1) return;
+        for (int vertex : TRIANGLES) {
+            int i = p.base + vertex * 16;
+            positions.put(Math.max(p.x0, Math.min(p.x1, Short.toUnsignedInt(data.getShort(i)))))
+                    .put(Short.toUnsignedInt(data.getShort(i + 2)) - WATER_OFFSET)
+                    .put(Math.max(p.z0, Math.min(p.z1, Short.toUnsignedInt(data.getShort(i + 4)))));
+        }
+    }
+
     private static MeshUploader.Source surface(ByteBuffer data, List<Piece> pieces,
             Material material, Tile water) {
         int count = pieces.size();
@@ -426,7 +467,7 @@ final class DistantScene {
                     }
                     v.position[0] = Math.max(p.x0, Math.min(p.x1, v.position[0]));
                     v.position[2] = Math.max(p.z0, Math.min(p.z1, v.position[2]));
-                    if (water != null && normal[1] == 1) v.position[1] -= 1f / 9f + 0.02f;
+                    if (water != null && normal[1] == 1) v.position[1] -= WATER_OFFSET;
                     v.color = water != null ? -1 : opaqueArgb(data.getInt(i+8));
                     v.writeTo(out);
                 }
