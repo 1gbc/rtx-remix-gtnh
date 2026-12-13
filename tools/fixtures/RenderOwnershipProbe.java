@@ -1781,8 +1781,15 @@ final class RenderOwnershipProbe {
                 colors(hostColor, host);
                 require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
                         0, 0, null, false, true, null, false), "independent DH color");
-                require(readColor(11) == RTX && readColor(12) == HOST_OVERLAY && readDepth(11) == 1f,
-                        "independent DH layer keeps traced terrain and overlays");
+                require(readColor(11) != RTX && readColor(11) != HOST_BLEND
+                        && readColor(12) == HOST_OVERLAY && readDepth(11) == 1f,
+                        "DH transition retains ray lighting, overlays and depth");
+                composite.distantLayers(CameraInfoParameterizedEXT.builder()
+                        .forward(0, 0, 1).right(1, 0, 0).up(0, 1, 0).build(), 48f, 0f, 1f, 0f, 1f);
+                colors(hostColor, host);
+                require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                        0, 0, null, false, true, null, false) && readColor(11) == HOST_BLEND
+                        && readColor(12) == HOST_OVERLAY, "beyond the land apron, budget cannot change color");
                 Arrays.fill(grazingDepth, 7.539045f / 85f - 0.0052059665f);
                 depths(lowResolutionDepth, grazingDepth);
                 colors(hostColor, host);

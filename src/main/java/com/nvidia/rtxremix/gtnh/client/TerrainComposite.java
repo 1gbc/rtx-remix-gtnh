@@ -126,6 +126,32 @@ final class TerrainComposite implements AutoCloseable {
                 }
                 return base * (1.0 - 0.055 * occlusion) * (1.0 - 0.34 * lodSun.w * shadow);
             }
+            float groundRange(float z) {
+                vec2 plane = (uv * 2.0 - 1.0) * projectionSpread;
+                vec3 ray = worldForward + worldRight * plane.x + worldUp * plane.y;
+                return z * max(abs(ray.x), abs(ray.z));
+            }
+            // Use a common material color on both sides of the mesh budget boundary.
+            // Retain the signed ray lighting residual, limiting black misses and sky leaks.
+            vec3 landLighting(vec3 base, vec3 tracedColor, float edge) {
+                float weight = 1.0 - smoothstep(lodRadius, lodRadius + 52.0, edge);
+                vec3 delta = clamp(tracedColor - base, -0.52 * base, 0.38 * base + 0.06);
+                return base + weight * 0.68 * delta;
+            }
+            vec3 transitionLand(vec3 lit, float z) {
+                if (lodRadius <= 0.0) return lit;
+                float edge = groundRange(z);
+                if (edge <= 0.68 * lodRadius) return lit;
+                float other = lodViewDepth(uv);
+                if (other <= 0.0) return lit;
+                float gap = abs(other-z);
+                float match = 1.0 - smoothstep(0.5, max(1.5, z*0.022), gap);
+                if (match <= 0.0) return lit;
+                vec4 layer = texture(lodColor, uv);
+                if (layer.a <= 0.99) return lit;
+                vec3 blended = landLighting(shadedLod(layer.rgb,other), lit, edge);
+                return mix(lit, blended, match * smoothstep(0.68*lodRadius,lodRadius,edge));
+            }
             bool lodMatches(float distance) {
                 float d = texture(lodDepth, uv).r;
                 if (!(d > 0.0 && d < 1.0)) return false;
@@ -697,12 +723,14 @@ final class TerrainComposite implements AutoCloseable {
                     if (z > 0.0 && lodCylinder(z) >= 0.4 * lodRadius) {
                         vec4 layer = texture(lodColor, uv);
                         bool tracedLod = distantRtxStart > 0.0 && surface(traced) && lodMatches(viewDepth(traced));
-                        if (tracedLod) {
-                            color = vec4(applyAerialPerspective(readRemixColor(tracedUv), z), 1.0);
+                        if (layer.a > 0.99) {
+                            vec3 base = shadedLod(layer.rgb, z);
+                            if (tracedLod) base = landLighting(base, readRemixColor(tracedUv), groundRange(z));
+                            color = vec4(applyAerialPerspective(base, z), 1.0);
                             return;
                         }
-                        if (layer.a > 0.99) {
-                            color = vec4(applyAerialPerspective(shadedLod(layer.rgb, z), z), 1.0);
+                        if (tracedLod) {
+                            color = vec4(applyAerialPerspective(readRemixColor(tracedUv), z), 1.0);
                             return;
                         }
                         discard;
@@ -762,6 +790,7 @@ final class TerrainComposite implements AutoCloseable {
                     vec3 rgb = readRemixColor(tracedUv);
                     if (tracedSurface) {
                         float distance = viewDepth(hostSurface ? rasterDepth : traced);
+                        if (hostSurface && !translucent) rgb = transitionLand(rgb, distance);
                         rgb = applyAerialPerspective(rgb, distance);
                         if (hostSurface) rgb = fadeTerrain(rgb, distance, pixel, terrainPreviewColor);
                     }
@@ -835,6 +864,7 @@ final class TerrainComposite implements AutoCloseable {
                     gl_FragDepth = min(rasterDepth, traced);
                 }
                 vec3 result = readRemixColor(tracedUv);
+                if (coveredTerrain && !specialOnly && !matchesShape) result = transitionLand(result, distance);
                 vec3 lit = applyAerialPerspective(result, distance);
                 color = vec4(exclusive ? lit : mix(texture(rasterColor, uv).rgb, lit, confidence), 1.0);
             }
@@ -1474,7 +1504,8 @@ final class TerrainComposite implements AutoCloseable {
         if (shape != 0) usedUnits |= (1 << 7);
         boolean checkCoverage = !early && (special ? shouldCheckChest() : water ? shouldCheckWater() : shouldCheckCoverage());
         boolean strictDepth = DIAGNOSTICS && Boolean.getBoolean("rtxremix.gtnh.debugLegacyComposite");
-        boolean direct = early || output == WorldOutput.DIRECT_IF_COVERED && preserveRaster && ownedTerrain && !useSections
+        // A whole-frame proof covers the host only. It cannot validate a DH tile or its transition.
+        boolean direct = early || output == WorldOutput.DIRECT_IF_COVERED && !layers && preserveRaster && ownedTerrain && !useSections
                 && !directProofFailed && !hand && !strictDepth && !keepTerrainDepth && shape == 0 && leaves == 0
                 && handoff == null && lateTranslucency == null
                 && glGetInteger(GL_CLIP_ORIGIN) == GL_LOWER_LEFT

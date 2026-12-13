@@ -8,6 +8,20 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class DistantSceneTest {
     @Test
+    void autumnLeavesKeepTheirRedChannelInRemix() {
+        var bytes = ByteBuffer.wrap(new byte[]{(byte) 0xd4, 0x68, 0x19, (byte) 0xff});
+        assertEquals(0xffd46819, DistantScene.opaqueArgb(bytes.order(ByteOrder.LITTLE_ENDIAN).getInt()));
+    }
+
+    @Test
+    void landBudgetKeepsCrossingFacesAndSquareCorners() {
+        assertFalse(DistantScene.outsideLand(184, 184, -184, -172, 120));
+        assertFalse(DistantScene.outsideLand(-300, -180, 170, 190, 120));
+        assertTrue(DistantScene.outsideLand(-300, -185, 0, 19, 120));
+        assertTrue(DistantScene.outsideLand(-1, 1, 185, 192, 120));
+    }
+
+    @Test
     void snapshotDoesNotConsumeOrRetainTheUploadBuffer() {
         ByteBuffer upload = ByteBuffer.allocateDirect(72);
         upload.position(8).put(8, (byte) 63);

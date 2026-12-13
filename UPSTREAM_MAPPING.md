@@ -712,3 +712,12 @@ DH 雾色适配同属 E 类。检查 `GlDhFogShader.onApplyUniforms` 对 `DhApiF
 - **Porting Strategy**　B 类适配。地形覆盖率在实际视距的 40% 到 60% 之间平滑上升，静态有序抖动，水面使用两倍垂直距离并渐变透明度。光追几何继续在近景边界外提交，避免重复表面。屏幕合成优先检查宿主深度及后绘制内容，仅在空白处选用同一可见表面的光追颜色或独立 DH 颜色。无匹配的光追时用 DH 深度近似太阳遮挡和局部遮蔽。
 - **Required Differences**　E 类桥接。无 Iris G-buffer、时域累积或光影包的材质库。复用 RTX 的相机、太阳和天空。仅对回退层使用 8 步短距离屏幕追踪与 4 邻域遮蔽，避免给 RTX 再叠一层阴影。保留原生水材质，独立图层可用时跳过 DH 额外的整屏渐变。未更换天空或启用额外白雾。
 - **Tests**　RenderOwnershipProbe 加入独立颜色、深度错位、相邻水面选择、前景覆盖和宿主深度断言。实机对照见 BENCHMARKS.md。待独立交叉审查。
+
+### 远景陆地预算
+
+- **Upstream Reference** 和 **Reference Files** 沿用上节固定的 NVIDIA、Angelica、DH 和本地 Euphoria 版本。参照 dh_terrain.glsl 的过渡及 deferred1.glsl 的独立深度光照。
+- **Porting Strategy** B 类。在两侧共用 DH 材质和简化阴影，用同一表面的 RTX 命中补充光照，避免按整块网格是否驻留切换全部颜色。
+- **Required Differences** E 类。24 万面上限属于本地桥接，64 格外圈及亮度差限幅为本地策略。若原生可见性和材质管线可统一接管，应删除双层混合。
+- **Tests** DistantSceneTest 验证交界、角落及负坐标，RenderOwnershipProbe 验证远侧光照收敛、宿主深度与覆盖物。实机记录见 BENCHMARKS.md，交叉审查待完成。
+
+DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属性传入 vert.vert 的 color。对照本地 GodforgeScene 的 RGBA 到 ARGB 转换及 HardcodedVertex.writeTo，修正 DistantScene 的红蓝顺序，仅用于不透明面。

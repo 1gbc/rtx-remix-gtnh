@@ -21,6 +21,8 @@ import java.util.List;
 /** Native Remix draws for the visible DH buffers. Leave unmatched/over-budget surfaces to DH. */
 final class DistantScene {
     private static final int MAX_QUADS = 240_000;
+    // Beyond this apron the composite has already converged to DH lighting.
+    private static final int LAND_APRON = 64;
     private static final int[][] NORMAL = {{0,-1,0},{0,1,0},{0,0,-1},{0,0,1},{-1,0,0},{1,0,0}};
     private final RendererScene scene;
     private final MeshUploader uploader;
@@ -105,7 +107,7 @@ final class DistantScene {
                 if (tile.required > 0 && tile.clipX == cx && tile.clipZ == cz && tile.radius == radius
                         && resident + tile.required > MAX_QUADS) continue;
                 if (tile.required > 0 || tile.radius != radius || ((tile.clipX != cx || tile.clipZ != cz)
-                        && !(exterior(tile, cx, cz) && exterior(tile, tile.clipX, tile.clipZ)))) {
+                        && !sameClip(tile, cx, cz))) {
                     release(tile);
                     if (uploaded >= 16000 || !scene.terrain().hasUploadBudget()) continue;
                     build(tile, cx, cz, radius, terrain);
@@ -129,12 +131,27 @@ final class DistantScene {
         return drawn > 0;
     }
 
-    private static boolean exterior(Tile t, int x, int z) {
-        return t.x >= x+t.radius || t.x+t.maxX <= x-t.radius
-                || t.z >= z+t.radius || t.z+t.maxZ <= z-t.radius;
+    private static boolean exterior(Tile t, int x, int z, int r) {
+        return t.x > x+r || t.x+t.maxX < x-r || t.z > z+r || t.z+t.maxZ < z-r;
+    }
+
+    private static boolean inside(Tile t, int x, int z, int r) {
+        return t.x >= x-r && t.x+t.maxX <= x+r && t.z >= z-r && t.z+t.maxZ <= z+r;
+    }
+
+    private static boolean sameClip(Tile t, int x, int z) {
+        int r = t.radius, outer = r + LAND_APRON;
+        if (!exterior(t,x,z,r) || !exterior(t,t.clipX,t.clipZ,r)) return false;
+        return (inside(t,x,z,outer) && inside(t,t.clipX,t.clipZ,outer))
+                || (exterior(t,x,z,outer) && exterior(t,t.clipX,t.clipZ,outer));
     }
 
     record Piece(int base, int x0, int x1, int z0, int z1) {}
+
+    static boolean outsideLand(int x0, int x1, int z0, int z1, int radius) {
+        int outer = radius + LAND_APRON;
+        return x0 > outer || x1 < -outer || z0 > outer || z1 < -outer;
+    }
 
     // DH merges coplanar faces. Cut out only the part owned by the host chunk square.
     static void clip(List<Piece> out, Piece p, int x, int z, int r) {
@@ -167,6 +184,8 @@ final class DistantScene {
             }
             tile.maxX = Math.max(tile.maxX,x1);
             tile.maxZ = Math.max(tile.maxZ,z1);
+            // Keep complete intersecting faces so no artificial wall appears at the outer edge.
+            if (!wet && outsideLand(tile.x+x0-cx, tile.x+x1-cx, tile.z+z0-cz, tile.z+z1-cz, radius)) continue;
             clip(wet ? lake : land, new Piece(i,x0,x1,z0,z1), cx-tile.x, cz-tile.z, radius);
         }
         int solid = land.size(), liquid = lake.size();
@@ -200,6 +219,11 @@ final class DistantScene {
         return scene.materials().create(MaterialInfo.builder().hash(hash).opaqueExt(opaque).build());
     }
 
+    // DH supplies RGBA bytes. The little-endian int is ABGR, while Remix expects ARGB.
+    static int opaqueArgb(int abgr) {
+        return 0xff000000 | ((abgr & 255) << 16) | (abgr & 0xff00) | ((abgr >>> 16) & 255);
+    }
+
     private static MeshUploader.Source surface(ByteBuffer data, List<Piece> pieces,
             Material material, Tile water) {
         int count = pieces.size();
@@ -216,7 +240,7 @@ final class DistantScene {
                     v.position[0] = Math.max(p.x0, Math.min(p.x1, v.position[0]));
                     v.position[2] = Math.max(p.z0, Math.min(p.z1, v.position[2]));
                     if (water != null && normal[1] == 1) v.position[1] -= 1f / 9f;
-                    v.color = water != null ? -1 : data.getInt(i+8) | 0xff000000;
+                    v.color = water != null ? -1 : opaqueArgb(data.getInt(i+8));
                     v.writeTo(out);
                 }
             }
