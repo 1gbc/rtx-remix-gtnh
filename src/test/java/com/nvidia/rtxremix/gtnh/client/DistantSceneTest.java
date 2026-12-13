@@ -118,4 +118,321 @@ class DistantSceneTest {
         }
         assertEquals(320, pieces.stream().mapToInt(DistantScene.Piece::z1).max().orElse(0));
     }
+
+    // --- Task A: Deterministic lifecycle, budget, chunk-crossing, empty-frame & failure tests ---
+
+    private static byte[] makeTileData(int landQuads, int waterQuads, int x0, int x1, int z0, int z1) {
+        int total = landQuads + waterQuads;
+        var buf = ByteBuffer.allocate(total * 64).order(ByteOrder.LITTLE_ENDIAN);
+        for (int q = 0; q < total; q++) {
+            int base = q * 64;
+            boolean wet = q >= landQuads;
+            for (int v = 0; v < 4; v++) {
+                int off = base + v * 16;
+                short vx = (short) (v == 1 || v == 2 ? x1 : x0);
+                short vz = (short) (v >= 2 ? z1 : z0);
+                buf.putShort(off, vx);
+                buf.putShort(off + 2, (short) 64);
+                buf.putShort(off + 4, vz);
+                buf.putInt(off + 8, wet ? 0xffe4763f : 0xff809070);
+                buf.put(off + 12, (byte) (wet ? 12 : 1));
+                buf.put(off + 13, (byte) 1); // UP normal
+            }
+        }
+        return buf.array();
+    }
+
+    private static com.nvidia.rtxremix.core.SceneCamera cameraAt(double x, double y, double z) {
+        var cam = new com.nvidia.rtxremix.core.SceneCamera();
+        var id = new org.joml.Matrix4f();
+        var proj = new org.joml.Matrix4f().perspective((float) Math.toRadians(70), 16f / 9f, 0.05f, 256f);
+        cam.update(id, proj, x, y, z);
+        return cam;
+    }
+
+    private static final class RecordingWaterHost implements DistantScene.WaterHost {
+        final com.nvidia.rtxremix.core.RemixMaterialStore.Material waterMat;
+        final java.util.Set<Integer> liveMasks = new java.util.LinkedHashSet<>();
+        int nextBuffer = 1;
+        int createdMasks;
+        int freedMasks;
+        boolean failNextMask;
+
+        RecordingWaterHost(com.nvidia.rtxremix.core.RendererScene scene) {
+            this.waterMat = scene.materials().create(new com.nvidia.rtxremix.MaterialInfo());
+        }
+
+        @Override
+        public com.nvidia.rtxremix.core.RemixMaterialStore.Material waterMaterial(
+                com.nvidia.rtxremix.gtnh.terrain.TerrainScene.Layer layer) {
+            return waterMat;
+        }
+
+        @Override public long distantBlend() { return 0L; }
+
+        @Override public java.nio.FloatBuffer allocWaterPositions(int floats) {
+            return java.nio.FloatBuffer.allocate(floats);
+        }
+
+        @Override public void freeWaterPositions(java.nio.FloatBuffer positions) {}
+
+        @Override
+        public com.nvidia.rtxremix.gtnh.terrain.TerrainScene.DepthGeometry createWaterMask(
+                int x, int y, int z, java.nio.FloatBuffer positions) {
+            createdMasks++;
+            if (failNextMask) {
+                failNextMask = false;
+                throw new IllegalStateException("Simulated GL water mask OOM");
+            }
+            int id = nextBuffer++;
+            liveMasks.add(id);
+            return new com.nvidia.rtxremix.gtnh.terrain.TerrainScene.DepthGeometry(id, positions.remaining() / 3, x, y, z);
+        }
+
+        @Override
+        public void freeWaterMask(com.nvidia.rtxremix.gtnh.terrain.TerrainScene.DepthGeometry mask) {
+            freedMasks++;
+            assertTrue(liveMasks.remove(mask.buffer()), "Double-free of water mask " + mask.buffer());
+        }
+    }
+
+    @Test
+    void fixedOriginTurningAndEmptyFramesKeepInstancesAndWaterMasksConsistent() {
+        var fake = new com.nvidia.rtxremix.core.FakeRendererScene(true);
+        try (var indices = new com.nvidia.rtxremix.core.QuadIndexBuffer(ByteBuffer::allocateDirect, b -> {})) {
+            var uploader = new com.nvidia.rtxremix.core.MeshUploader(indices, ByteBuffer::allocateDirect, b -> {});
+            var waterHost = new RecordingWaterHost(fake.scene);
+            var ds = new DistantScene(fake.scene, uploader, waterHost, 10_000, 10_000);
+            var cam = cameraAt(0.5, 100, 0.5);
+            byte[] north = makeTileData(4, 2, 0, 32, 0, 32);
+            byte[] south = makeTileData(3, 1, 0, 32, 0, 32);
+
+            // Frame 1: looking north -> only north tile visible.
+            ds.begin();
+            ds.capture(north, 0, 0, -256);
+            assertTrue(ds.draw(cam, 8, waterHost, null));
+            assertEquals(1, fake.activeInstances.size());
+            assertEquals(1, ds.waterMasks().size());
+            assertEquals(1, ds.buildCount());
+            assertEquals(6, ds.residentQuads());
+
+            // Frame 2: turn to look south -> north hidden, south built & shown.
+            ds.begin();
+            ds.capture(south, 0, 0, 256);
+            assertTrue(ds.draw(cam, 8, waterHost, null));
+            assertEquals(1, fake.activeInstances.size());
+            assertEquals(1, ds.waterMasks().size());
+            assertEquals(2, ds.buildCount());
+            assertEquals(10, ds.residentQuads());
+
+            // Frame 3: turn back north -> reused with 0 rebuilds, south hidden.
+            ds.begin();
+            ds.capture(north, 0, 0, -256);
+            assertTrue(ds.draw(cam, 8, waterHost, null));
+            assertEquals(1, fake.activeInstances.size());
+            assertEquals(1, ds.waterMasks().size());
+            assertEquals(2, ds.buildCount());
+
+            // Frame 4: empty visible frame (looking straight up at sky) -> 0 active instances, 0 water masks.
+            ds.begin();
+            assertFalse(ds.draw(cam, 8, waterHost, null));
+            assertEquals(0, fake.activeInstances.size());
+            assertEquals(0, ds.waterMasks().size());
+            assertEquals(0, ds.shownTileCount());
+        }
+    }
+
+    @Test
+    void crossingChunkBoundaryWhenBudgetExhaustedHidesStaleTileWithoutEagerlyRetiringIt() {
+        var fake = new com.nvidia.rtxremix.core.FakeRendererScene(true);
+        try (var indices = new com.nvidia.rtxremix.core.QuadIndexBuffer(ByteBuffer::allocateDirect, b -> {})) {
+            var uploader = new com.nvidia.rtxremix.core.MeshUploader(indices, ByteBuffer::allocateDirect, b -> {});
+            var waterHost = new RecordingWaterHost(fake.scene);
+            // Budget allows 10 source quads per frame (enough for 1 tile per frame, not 2).
+            var ds = new DistantScene(fake.scene, uploader, waterHost, 10_000, 10);
+            // Two boundary-straddling tiles: one east (+X), one west (-X), each 10 quads (8 land + 2 water).
+            byte[] east = makeTileData(8, 2, 0, 64, 0, 64);
+            byte[] west = makeTileData(8, 2, 0, 64, 0, 64);
+
+            // Frame 1 at positive chunk (x=8, z=8, radius=128): east at x=112 straddles radius=128, west at x=-176 straddles radius=128.
+            var camPos = cameraAt(8.0, 100, 8.0);
+            ds.begin();
+            ds.capture(east, 112, 0, 0);
+            ds.capture(west, -176, 0, 0);
+            assertTrue(ds.draw(camPos, 8, waterHost, null));
+            assertEquals(1, ds.shownTileCount(), "Only 1 tile fits in 10-quad upload budget on frame 1");
+
+            // Frame 2 at same chunk: second tile uploads too.
+            ds.begin();
+            ds.capture(east, 112, 0, 0);
+            ds.capture(west, -176, 0, 0);
+            assertTrue(ds.draw(camPos, 8, waterHost, null));
+            assertEquals(2, ds.shownTileCount());
+            assertEquals(2, fake.activeInstances.size());
+            assertEquals(2, ds.waterMasks().size());
+            int releasesBeforeCross = ds.releaseCount();
+            int masksFreedBeforeCross = waterHost.freedMasks;
+
+            // Frame 3: cross into negative chunk (x=-8 -> cx=-8): BOTH tiles need rebuild, budget only allows 1!
+            var camNeg = cameraAt(-8.0, 100, 8.0);
+            ds.begin();
+            ds.capture(east, 112, 0, 0);
+            ds.capture(west, -176, 0, 0);
+            assertTrue(ds.draw(camNeg, 8, waterHost, null));
+
+            // Critical consistency invariants:
+            // 1. Stale un-rebuilt tile MUST be hidden immediately (only the 1 rebuilt tile is active & in waterMasks).
+            assertEquals(1, ds.shownTileCount());
+            assertEquals(1, fake.activeInstances.size(), "Stale tile must be hidden when budget prevents rebuild");
+            assertEquals(1, ds.waterMasks().size(), "Stale water mask must not remain active");
+            // 2. The un-rebuilt tile must NOT be eagerly retired/freed before we even have upload budget to replace it!
+            assertEquals(releasesBeforeCross + 1, ds.releaseCount(),
+                    "Only the tile actually replaced should be retired; budget-skipped tile must stay cached (hidden)");
+            assertEquals(masksFreedBeforeCross + 1, waterHost.freedMasks,
+                    "Budget-skipped tile's water mask VBO must not be destroyed prematurely");
+
+            // Frame 4: step back to camPos before the second tile is rebuilt -> its cached mesh & mask are reused with 0 extra build!
+            int buildsBeforeReturn = ds.buildCount();
+            ds.begin();
+            ds.capture(east, 112, 0, 0);
+            ds.capture(west, -176, 0, 0);
+            assertTrue(ds.draw(camPos, 8, waterHost, null));
+            assertEquals(2, fake.activeInstances.size());
+            assertEquals(2, ds.waterMasks().size());
+            assertEquals(buildsBeforeReturn + 1, ds.buildCount(),
+                    "Returning to previous chunk should reuse the hidden tile without rebuilding it");
+        }
+    }
+
+    @Test
+    void interiorEmptyClippedTileDoesNotRebuildOrBurnBudgetOnChunkCrossing() {
+        var fake = new com.nvidia.rtxremix.core.FakeRendererScene(true);
+        try (var indices = new com.nvidia.rtxremix.core.QuadIndexBuffer(ByteBuffer::allocateDirect, b -> {})) {
+            var uploader = new com.nvidia.rtxremix.core.MeshUploader(indices, ByteBuffer::allocateDirect, b -> {});
+            var waterHost = new RecordingWaterHost(fake.scene);
+            // Budget 10 quads per frame.
+            var ds = new DistantScene(fake.scene, uploader, waterHost, 10_000, 10);
+            // Interior tile at (0..32, 0..32) with 10 quads: strictly inside radius=128 at both x=8 and x=-8!
+            byte[] interior = makeTileData(10, 0, 0, 32, 0, 32);
+            // Exterior tile at (200..232, 0..32) with 6 quads.
+            byte[] exterior = makeTileData(6, 0, 0, 32, 0, 32);
+
+            // Frame 1 at x=8: interior tile clips to 0 quads.
+            ds.begin();
+            ds.capture(interior, 0, 0, 0);
+            assertFalse(ds.draw(cameraAt(8, 100, 8), 8, waterHost, null));
+            assertEquals(1, ds.buildCount());
+
+            // Frame 2: cross into negative chunk x=-8, with interior tile + new exterior tile.
+            // Interior tile is STILL strictly inside radius=128 -> must NOT rebuild or burn upload budget!
+            ds.begin();
+            ds.capture(interior, 0, 0, 0);
+            ds.capture(exterior, 200, 0, 0);
+            assertTrue(ds.draw(cameraAt(-8, 100, 8), 8, waterHost, null),
+                    "Exterior tile must not be starved by already-empty interior tile");
+            assertEquals(2, ds.buildCount(), "Interior tile must not rebuild when still strictly inside clip radius");
+            assertEquals(1, fake.activeInstances.size());
+        }
+    }
+
+    @Test
+    void waterMaskFailureDoesNotLeakMeshOrDisableLandAndUploadFailureCleansUpForRetry() {
+        var fake = new com.nvidia.rtxremix.core.FakeRendererScene(true);
+        try (var indices = new com.nvidia.rtxremix.core.QuadIndexBuffer(ByteBuffer::allocateDirect, b -> {})) {
+            var uploader = new com.nvidia.rtxremix.core.MeshUploader(indices, ByteBuffer::allocateDirect, b -> {});
+            var waterHost = new RecordingWaterHost(fake.scene);
+            var ds = new DistantScene(fake.scene, uploader, waterHost, 10_000, 10_000);
+            var cam = cameraAt(8, 100, 8);
+            byte[] mixed = makeTileData(4, 2, 0, 32, 0, 32);
+            byte[] landOnly = makeTileData(5, 0, 0, 32, 0, 32);
+
+            // Case 1: water mask creation throws on mixed tile -> must NOT leak mesh, must NOT corrupt resident,
+            // and must NOT disable landOnly tile!
+            waterHost.failNextMask = true;
+            ds.begin();
+            ds.capture(mixed, 256, 0, 0);
+            ds.capture(landOnly, 320, 0, 0);
+            assertTrue(ds.draw(cam, 8, waterHost, null), "Water mask failure on one tile must not kill all DH land");
+            assertFalse(ds.isFailed(), "Localized water mask failure should not permanently disable DistantScene");
+            assertEquals(0, ds.waterMasks().size());
+            assertTrue(waterHost.liveMasks.isEmpty());
+            // Verify resident quads matches actually live meshes (no leaked quads!).
+            assertTrue(ds.residentQuads() <= 9 && ds.residentQuads() >= 5,
+                    "Resident quads must stay accurate after water mask failure: " + ds.residentQuads());
+
+            // Case 2: mesh upload failure on a new tile -> must clean up any staged water mask, keep resident accurate,
+            // and allow recovery on retry without leaking handles!
+            byte[] failing = makeTileData(3, 2, 0, 32, 0, 32);
+            int liveMeshesBefore = fake.liveMeshes.size();
+            int liveMasksBefore = waterHost.liveMasks.size();
+            int residentBefore = ds.residentQuads();
+            fake.failNextCreateMesh = true;
+            ds.begin();
+            ds.capture(failing, -320, 0, 0);
+            ds.draw(cam, 8, waterHost, null);
+            assertEquals(liveMeshesBefore, fake.liveMeshes.size(), "Failed upload must not leak native mesh");
+            assertEquals(liveMasksBefore, waterHost.liveMasks.size(), "Failed upload must not leak water mask VBO");
+            assertEquals(residentBefore, ds.residentQuads(), "Failed upload must not corrupt resident quad count");
+
+            // Retry after failure (or reset): must succeed cleanly.
+            ds.reset();
+            fake.scene.terrain().releaseReady();
+            assertEquals(0, ds.residentQuads());
+            assertTrue(waterHost.liveMasks.isEmpty());
+            ds.begin();
+            ds.capture(failing, -320, 0, 0);
+            assertTrue(ds.draw(cam, 8, waterHost, null));
+            assertEquals(1, fake.activeInstances.size());
+            assertEquals(1, ds.waterMasks().size());
+            assertEquals(5, ds.residentQuads());
+        }
+    }
+
+    @Test
+    void residentCapAllowsSelfReplacementAndReleasesOverBudgetStaleTile() {
+        var fake = new com.nvidia.rtxremix.core.FakeRendererScene(true);
+        try (var indices = new com.nvidia.rtxremix.core.QuadIndexBuffer(ByteBuffer::allocateDirect, b -> {})) {
+            var uploader = new com.nvidia.rtxremix.core.MeshUploader(indices, ByteBuffer::allocateDirect, b -> {});
+            var waterHost = new RecordingWaterHost(fake.scene);
+            // Cap total resident quads at 10.
+            var ds = new DistantScene(fake.scene, uploader, waterHost, 10, 10_000);
+            // Straddling tile at x=112 with 8 quads (radius 128 -> keeps part of the 64x64 tile).
+            byte[] primary = makeTileData(6, 2, 0, 64, 0, 64);
+            byte[] secondary = makeTileData(4, 0, 0, 32, 0, 32);
+
+            // Frame 1 at x=8: primary uploads (8 quads, split pieces <= 10), secondary at x=300 (4 quads -> 8+4 > 10) waits.
+            var cam1 = cameraAt(8, 100, 8);
+            ds.begin();
+            ds.capture(primary, 200, 0, 0);
+            ds.capture(secondary, 300, 0, 0);
+            assertTrue(ds.draw(cam1, 8, waterHost, null));
+            assertEquals(8, ds.residentQuads());
+            assertEquals(1, fake.activeInstances.size());
+
+            // Frame 2 at same chunk: secondary does NOT repeatedly rebuild while over cap.
+            int buildsAtCap = ds.buildCount();
+            ds.begin();
+            ds.capture(primary, 200, 0, 0);
+            ds.capture(secondary, 300, 0, 0);
+            assertTrue(ds.draw(cam1, 8, waterHost, null));
+            assertEquals(buildsAtCap, ds.buildCount(), "Over-cap tile must not rebuild repeatedly at same chunk");
+
+            // Frame 3: change radius (chunks 8 -> 12) so primary (at x=200) must rebuild itself (still 8 quads):
+            // effectiveResident = 8 - 8 = 0, 0 + 8 <= 10 -> MUST succeed replacing itself!
+            ds.begin();
+            ds.capture(primary, 200, 0, 0);
+            assertTrue(ds.draw(cam1, 12, waterHost, null));
+            assertEquals(8, ds.residentQuads());
+            assertEquals(1, fake.activeInstances.size());
+
+            // Frame 4: primary becomes invisible for >12 frames -> evicted, freeing resident budget so secondary uploads!
+            for (int f = 0; f < 16; f++) {
+                ds.begin();
+                ds.capture(secondary, 300, 0, 0);
+                ds.draw(cam1, 8, waterHost, null);
+            }
+            assertEquals(4, ds.residentQuads());
+            assertEquals(1, fake.activeInstances.size());
+        }
+    }
 }
