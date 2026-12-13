@@ -745,3 +745,12 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy**　B 类。复用近景的水材质、波纹 UV、遮罩绘制和水柱散射函数。仅采集已提交的 DH 水面顶面，按相同的裁剪和高度偏移缓存深度几何，随网格释放。
 - **Required Differences**　E 类。原版视锥以外无法用宿主水面深度，还可能看到透射后的河床或天空。沿用宿主投影的 XYW，用 1 格近面和 RTX 远面生成独立遮罩。仅在无宿主前景、DH 未遮挡、实际存在水面的像素接受透射。低分辨率下须核对射线中心水面高度。河底不可用时复用近景无底散射距离。统一深度可覆盖 DH 后应去掉额外遮罩。
 - **Tests**　DistantSceneTest 验证水平顶面和裁剪，RenderOwnershipProbe 验证 600 格处透射与天空交替、河岸遮挡和后绘制覆盖。实机见 BENCHMARKS.md。待独立复核。
+
+## DH 远水恢复和缓冲区生命周期（2026-12-13）
+
+- **Upstream Reference** 沿用 Round 1 的发行配对。另查 NVIDIA rtx-remix-minecraft 本机源码 d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8。
+- **Reference Files** renderer-core/src/com/nvidia/rtxremix/minecraft/util/DirectBufferPool.java 的 acquire、release 和上节的区块发布逻辑。宿主由 RemixSession 构造 DistantScene，draw 与 build 负责可见性和发布，reset 释放暂存区。
+- **Porting Strategy** B 类容量分级，E 类 DH 远水遮罩恢复。按上游的二次幂容量增长策略保留单个场景私有 FloatBuffer。使用同一个 WaterHost 分配和释放，材质及混合句柄仍从当前 TerrainScene 获取。
+- **Required Differences** 上游池管理共享 ByteBuffer。本地 GL 遮罩上传需要单线程 FloatBuffer，原来每帧创建适配器导致所有者检查持续失效。只有遮罩创建失败、裁剪未过期时才走低优先级修复队列。间隔从 30 帧逐次翻倍，上限 480 帧。预算不足或再次失败时保留有效陆地，裁剪变化走正常重建。若 DH 改为与上游共用区块发布及深度数据，可移除独立重试和暂存区。
+- **Tests** DistantSceneTest 覆盖固定机位 120 帧、连续失败、上传预算竞争、80 帧飞行分配和世界重置。294 项 JVM 测试及 RTX 5070 离屏 RenderOwnershipProbe 通过。游戏对照见 BENCHMARKS.md。
+- **实机发现** lwjgl3ify 3.0.42 按类识别 Lwjgl3Aware。匿名适配器 DistantScene$1 未标记时，MemoryUtil 被重映射到不存在的 org.lwjglx.system.MemoryUtil。改用显式标记的 TerrainWaterHost，增加针对发布 JAR 的离屏注解回归。验收时核对 DH native draw 的水面数量，避免把降级误判为提速。

@@ -413,10 +413,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 frameDepth, scene.terrain());
         skyDome = scene.skyDome();
         var meshes = new MeshUploader(quadIndices, MemoryUtil::memAlloc, MemoryUtil::memFree);
-        distantScene = new DistantScene(scene, meshes);
         chests = new ChestScene(meshes, scene);
         terrain = new TerrainScene(api, meshes, scene, gameDirectory, RemixClient.wantsPhysicalGlass(),
                 RemixClient.wantsModFluids());
+        distantScene = new DistantScene(scene, meshes, terrain);
         godforge = GODFORGE_RTX ? new GodforgeScene(meshes, scene, terrain::createBlockAtlasEntityMaterial) : null;
         worldEntities = CAPTURE_WORLD_ENTITIES
                 ? new WorldEntityCapture(meshes, scene, SAME_FRAME_SCENE, terrain::blockAtlasAlbedo, earlyProbe) : null;
@@ -841,7 +841,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             float sunlight = Math.min(1f, Math.max(0f, sunY * 4f))
                     * (1f - minecraft.theWorld.getRainStrength(frame.partialTicks()));
             composite.distantLayers(camera.parameters(), lodChunks * 16f, sunX, sunY, sunZ, sunlight);
-            if (distantScene.draw(camera, lodChunks, terrain, minecraft.theWorld)) {
+            if (distantScene.draw(camera, lodChunks, minecraft.theWorld)) {
                 var rim = distantScene.rim();
                 composite.distantRtx(lodChunks * 16f, (float)(rim.cx - camera.eyeX()),
                         (float)(rim.cz - camera.eyeZ()), rim.land, rim.water);

@@ -40,7 +40,7 @@ final class DistantScene {
 
     private final RendererScene scene;
     private final MeshUploader uploader;
-    private final WaterHost defaultWaterHost;
+    private final WaterHost waterHost;
     private final int maxQuads;
     private final int uploadBudget;
     private final Transform placement = new Transform();
@@ -53,7 +53,6 @@ final class DistantScene {
     private final PieceList swampLakePieces = new PieceList();
     private final List<MeshUploader.Source> scratchSurfaces = new ArrayList<>(4);
     private java.nio.FloatBuffer waterPositionScratch;
-    private WaterHost waterPositionScratchHost;
     private Material ground;
     private int frame, resident, logged;
     private int builds, releases;
@@ -73,7 +72,8 @@ final class DistantScene {
         int cell;
         long landCells, waterCells;
         long distSq;
-        boolean emptySource;
+        boolean emptySource, retryOnly;
+        int retryDelay, maskFailureFrame;
         Mesh mesh;
         TerrainScene.DepthGeometry waterMask;
 
@@ -85,14 +85,14 @@ final class DistantScene {
         }
     }
 
-    DistantScene(RendererScene scene, MeshUploader uploader) {
-        this(scene, uploader, null, MAX_QUADS, UPLOAD_BUDGET_PER_FRAME);
+    DistantScene(RendererScene scene, MeshUploader uploader, TerrainScene terrain) {
+        this(scene, uploader, new TerrainWaterHost(terrain), MAX_QUADS, UPLOAD_BUDGET_PER_FRAME);
     }
 
     DistantScene(RendererScene scene, MeshUploader uploader, WaterHost waterHost, int maxQuads, int uploadBudget) {
         this.scene = scene;
         this.uploader = uploader;
-        this.defaultWaterHost = waterHost;
+        this.waterHost = waterHost;
         this.maxQuads = maxQuads;
         this.uploadBudget = uploadBudget;
     }
@@ -149,24 +149,22 @@ final class DistantScene {
         failed = false;
     }
 
-    private java.nio.FloatBuffer borrowWaterPositions(WaterHost host, int floats) {
-        if (waterPositionScratch != null && waterPositionScratchHost == host
-                && waterPositionScratch.capacity() >= floats) {
+    private java.nio.FloatBuffer borrowWaterPositions(int floats) {
+        if (waterPositionScratch != null && waterPositionScratch.capacity() >= floats) {
             waterPositionScratch.clear();
             return waterPositionScratch;
         }
         releaseWaterPositionScratch();
-        int cap = Math.max(floats, 4096);
-        waterPositionScratch = host.allocWaterPositions(cap);
-        waterPositionScratchHost = host;
+        // Clip changes can increase the largest lake a few vertices at a time.
+        int cap = Integer.highestOneBit(Math.max(4096, floats) - 1) << 1;
+        waterPositionScratch = waterHost.allocWaterPositions(cap);
         return waterPositionScratch;
     }
 
     private void releaseWaterPositionScratch() {
         if (waterPositionScratch != null) {
-            if (waterPositionScratchHost != null) waterPositionScratchHost.freeWaterPositions(waterPositionScratch);
+            waterHost.freeWaterPositions(waterPositionScratch);
             waterPositionScratch = null;
-            waterPositionScratchHost = null;
         }
     }
 
@@ -186,8 +184,7 @@ final class DistantScene {
 
     private void freeWaterMask(TerrainScene.DepthGeometry mask) {
         if (mask == null) return;
-        if (defaultWaterHost != null) defaultWaterHost.freeWaterMask(mask);
-        else TerrainScene.freeDepthGeometry(mask);
+        waterHost.freeWaterMask(mask);
     }
 
     private void releaseWater(Tile tile) {
@@ -220,25 +217,24 @@ final class DistantScene {
                 || ((tile.clipX != cx || tile.clipZ != cz) && !sameClip(tile, cx, cz));
     }
 
-    boolean draw(SceneCamera camera, int chunks, TerrainScene terrain, World world) {
-        WaterHost host = defaultWaterHost != null ? defaultWaterHost : new WaterHost() {
-            @Override public Material waterMaterial(TerrainScene.Layer layer) { return terrain.distantWater(layer); }
-            @Override public long distantBlend() { return terrain.distantBlend(); }
-            @Override public java.nio.FloatBuffer allocWaterPositions(int floats) {
-                return org.lwjgl.system.MemoryUtil.memAllocFloat(floats);
-            }
-            @Override public void freeWaterPositions(java.nio.FloatBuffer positions) {
-                org.lwjgl.system.MemoryUtil.memFree(positions);
-            }
-            @Override public TerrainScene.DepthGeometry createWaterMask(int x, int y, int z, java.nio.FloatBuffer positions) {
-                return TerrainScene.createDepthGeometry(x, y, z, positions);
-            }
-            @Override public void freeWaterMask(TerrainScene.DepthGeometry mask) { TerrainScene.freeDepthGeometry(mask); }
-        };
-        return draw(camera, chunks, host, world);
+    // lwjgl3ify checks each class independently, including nested adapters.
+    @Lwjgl3Aware
+    private record TerrainWaterHost(TerrainScene terrain) implements WaterHost {
+        @Override public Material waterMaterial(TerrainScene.Layer layer) { return terrain.distantWater(layer); }
+        @Override public long distantBlend() { return terrain.distantBlend(); }
+        @Override public java.nio.FloatBuffer allocWaterPositions(int floats) {
+            return org.lwjgl.system.MemoryUtil.memAllocFloat(floats);
+        }
+        @Override public void freeWaterPositions(java.nio.FloatBuffer positions) {
+            org.lwjgl.system.MemoryUtil.memFree(positions);
+        }
+        @Override public TerrainScene.DepthGeometry createWaterMask(int x, int y, int z, java.nio.FloatBuffer positions) {
+            return TerrainScene.createDepthGeometry(x, y, z, positions);
+        }
+        @Override public void freeWaterMask(TerrainScene.DepthGeometry mask) { TerrainScene.freeDepthGeometry(mask); }
     }
 
-    boolean draw(SceneCamera camera, int chunks, WaterHost waterHost, World world) {
+    boolean draw(SceneCamera camera, int chunks, World world) {
         waterMasks.clear();
         hidePrevious(failed);
         if (failed || visible.isEmpty()) return false;
@@ -259,7 +255,9 @@ final class DistantScene {
                     if (tile.mesh != null && tile.mesh.available()) tile.mesh.hide();
                     continue;
                 }
-                if (needsRebuild(tile, cx, cz, radius)) {
+                boolean stale = needsRebuild(tile, cx, cz, radius);
+                tile.retryOnly = !stale && tile.retryDelay != 0 && frame - tile.maskFailureFrame >= tile.retryDelay;
+                if (stale || tile.retryOnly) {
                     tile.distSq = tileDistanceSq(tile.x, tile.z, tile.maxX, tile.maxZ, cx, cz);
                     rebuildQueue.add(tile);
                     continue;
@@ -282,10 +280,13 @@ final class DistantScene {
                     if (uploaded >= uploadBudget || !scene.terrain().hasUploadBudget()) {
                         // Hide stale instances immediately so this area falls back cleanly to DH,
                         // without retiring cached meshes onto an exhausted budget/retirement queue.
-                        if (tile.mesh != null && tile.mesh.available()) tile.mesh.hide();
-                        continue;
+                        if (!tile.retryOnly) {
+                            if (tile.mesh != null && tile.mesh.available()) tile.mesh.hide();
+                            continue;
+                        }
+                    } else {
+                        uploaded += build(tile, cx, cz, radius, world);
                     }
-                    uploaded += build(tile, cx, cz, radius, waterHost, world);
                     if (tile.mesh == null || !tile.mesh.available()) continue;
                     placement.setTranslation(tile.x - originX, tile.y, tile.z - originZ);
                     tile.mesh.show(placement, InstanceCategoryBit.IGNORE_BAKED_LIGHTING, blend, originX, originZ);
@@ -316,6 +317,8 @@ final class DistantScene {
     }
 
     private static int compareRebuildPriority(Tile a, Tile b) {
+        // Optional water repairs must not starve newly visible terrain.
+        if (a.retryOnly != b.retryOnly) return a.retryOnly ? 1 : -1;
         int cmp = Long.compare(a.distSq, b.distSq);
         if (cmp != 0) return cmp;
         cmp = Integer.compare(a.x, b.x);
@@ -539,8 +542,9 @@ final class DistantScene {
         return TerrainScene.Layer.WATER;
     }
 
-    private int build(Tile tile, int cx, int cz, int radius, WaterHost waterHost, World world) {
+    private int build(Tile tile, int cx, int cz, int radius, World world) {
         builds++;
+        if (!tile.retryOnly) tile.retryDelay = 0;
         var data = ByteBuffer.wrap(tile.data).order(ByteOrder.LITTLE_ENDIAN);
         landPieces.clear();
         lakePieces.clear();
@@ -604,6 +608,10 @@ final class DistantScene {
         // Don't repeatedly rebuild the first over-budget buffer and starve smaller
         // tiles (notably water) later in the DH draw order.
         if (effectiveResident + solid + liquid > maxQuads) {
+            if (tile.retryOnly) {
+                tile.maskFailureFrame = frame;
+                return 0;
+            }
             release(tile);
             tile.required = solid + liquid;
             tile.clipX = cx;
@@ -625,7 +633,7 @@ final class DistantScene {
         boolean includeWater = liquid > 0;
         if (includeWater) {
             try {
-                var positions = borrowWaterPositions(waterHost, liquid * 18);
+                var positions = borrowWaterPositions(liquid * 18);
                 writeWaterDepthList(data, lakePieces, positions);
                 writeWaterDepthList(data, coldLakePieces, positions);
                 writeWaterDepthList(data, swampLakePieces, positions);
@@ -633,12 +641,17 @@ final class DistantScene {
                     candidateWaterMask = waterHost.createWaterMask(tile.x, tile.y, tile.z, positions.flip());
                 }
             } catch (RuntimeException | LinkageError maskError) {
+                tile.maskFailureFrame = frame;
+                tile.retryDelay = Math.min(480, Math.max(30, tile.retryDelay * 2));
+                // The previous land is still valid. Avoid retiring it on every failed repair.
+                if (tile.retryOnly) return tile.data.length / 64;
                 includeWater = false;
                 candidateWaterMask = null;
                 RemixClient.LOG.warn("RTX Remix DH water mask unavailable for tile ({},{},{}), retaining land only",
                         tile.x, tile.y, tile.z, maskError);
             }
         }
+        if (includeWater) tile.retryDelay = 0;
         int publishedLiquid = includeWater ? liquid : 0;
         int publishedQuads = solid + publishedLiquid;
         if (publishedQuads == 0) {
@@ -647,7 +660,7 @@ final class DistantScene {
             tile.clipX = cx;
             tile.clipZ = cz;
             tile.radius = radius;
-            return 0;
+            return tile.data.length / 64;
         }
         Mesh candidateMesh;
         scratchSurfaces.clear();

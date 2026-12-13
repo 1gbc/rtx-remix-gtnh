@@ -215,7 +215,7 @@ class DistantSceneTest {
             // Frame 1: looking north -> only north tile visible.
             ds.begin();
             ds.capture(north, 0, 0, -256);
-            assertTrue(ds.draw(cam, 8, waterHost, null));
+            assertTrue(ds.draw(cam, 8, null));
             assertEquals(1, fake.activeInstances.size());
             assertEquals(1, ds.waterMasks().size());
             assertEquals(1, ds.buildCount());
@@ -224,7 +224,7 @@ class DistantSceneTest {
             // Frame 2: turn to look south -> north hidden, south built & shown.
             ds.begin();
             ds.capture(south, 0, 0, 256);
-            assertTrue(ds.draw(cam, 8, waterHost, null));
+            assertTrue(ds.draw(cam, 8, null));
             assertEquals(1, fake.activeInstances.size());
             assertEquals(1, ds.waterMasks().size());
             assertEquals(2, ds.buildCount());
@@ -233,14 +233,14 @@ class DistantSceneTest {
             // Frame 3: turn back north -> reused with 0 rebuilds, south hidden.
             ds.begin();
             ds.capture(north, 0, 0, -256);
-            assertTrue(ds.draw(cam, 8, waterHost, null));
+            assertTrue(ds.draw(cam, 8, null));
             assertEquals(1, fake.activeInstances.size());
             assertEquals(1, ds.waterMasks().size());
             assertEquals(2, ds.buildCount());
 
             // Frame 4: empty visible frame (looking straight up at sky) -> 0 active instances, 0 water masks.
             ds.begin();
-            assertFalse(ds.draw(cam, 8, waterHost, null));
+            assertFalse(ds.draw(cam, 8, null));
             assertEquals(0, fake.activeInstances.size());
             assertEquals(0, ds.waterMasks().size());
             assertEquals(0, ds.shownTileCount());
@@ -264,14 +264,14 @@ class DistantSceneTest {
             ds.begin();
             ds.capture(east, 112, 0, 0);
             ds.capture(west, -176, 0, 0);
-            assertTrue(ds.draw(camPos, 8, waterHost, null));
+            assertTrue(ds.draw(camPos, 8, null));
             assertEquals(1, ds.shownTileCount(), "Only 1 tile fits in 10-quad upload budget on frame 1");
 
             // Frame 2 at same chunk: second tile uploads too.
             ds.begin();
             ds.capture(east, 112, 0, 0);
             ds.capture(west, -176, 0, 0);
-            assertTrue(ds.draw(camPos, 8, waterHost, null));
+            assertTrue(ds.draw(camPos, 8, null));
             assertEquals(2, ds.shownTileCount());
             assertEquals(2, fake.activeInstances.size());
             assertEquals(2, ds.waterMasks().size());
@@ -283,7 +283,7 @@ class DistantSceneTest {
             ds.begin();
             ds.capture(east, 112, 0, 0);
             ds.capture(west, -176, 0, 0);
-            assertTrue(ds.draw(camNeg, 8, waterHost, null));
+            assertTrue(ds.draw(camNeg, 8, null));
 
             // Critical consistency invariants:
             // 1. Stale un-rebuilt tile MUST be hidden immediately (only the 1 rebuilt tile is active & in waterMasks).
@@ -301,7 +301,7 @@ class DistantSceneTest {
             ds.begin();
             ds.capture(east, 112, 0, 0);
             ds.capture(west, -176, 0, 0);
-            assertTrue(ds.draw(camPos, 8, waterHost, null));
+            assertTrue(ds.draw(camPos, 8, null));
             assertEquals(2, fake.activeInstances.size());
             assertEquals(2, ds.waterMasks().size());
             assertEquals(buildsBeforeReturn + 1, ds.buildCount(),
@@ -325,7 +325,7 @@ class DistantSceneTest {
             // Frame 1 at x=8: interior tile clips to 0 quads.
             ds.begin();
             ds.capture(interior, 0, 0, 0);
-            assertFalse(ds.draw(cameraAt(8, 100, 8), 8, waterHost, null));
+            assertFalse(ds.draw(cameraAt(8, 100, 8), 8, null));
             assertEquals(1, ds.buildCount());
 
             // Frame 2: cross into negative chunk x=-8, with interior tile + new exterior tile.
@@ -333,10 +333,38 @@ class DistantSceneTest {
             ds.begin();
             ds.capture(interior, 0, 0, 0);
             ds.capture(exterior, 200, 0, 0);
-            assertTrue(ds.draw(cameraAt(-8, 100, 8), 8, waterHost, null),
+            assertTrue(ds.draw(cameraAt(-8, 100, 8), 8, null),
                     "Exterior tile must not be starved by already-empty interior tile");
             assertEquals(2, ds.buildCount(), "Interior tile must not rebuild when still strictly inside clip radius");
             assertEquals(1, fake.activeInstances.size());
+        }
+    }
+
+    @Test
+    void waterRepairBacksOffAndKeepsValidLandWhenUploadBudgetIsBusy() {
+        var fake = new com.nvidia.rtxremix.core.FakeRendererScene(true);
+        try (var indices = new com.nvidia.rtxremix.core.QuadIndexBuffer(ByteBuffer::allocateDirect, b -> {})) {
+            var uploader = new com.nvidia.rtxremix.core.MeshUploader(indices, ByteBuffer::allocateDirect, b -> {});
+            var host = new RecordingWaterHost(fake.scene);
+            var ds = new DistantScene(fake.scene, uploader, host, 100, 4);
+            var cam = cameraAt(8, 100, 8);
+            byte[] mixed = makeTileData(3, 1, 0, 32, 0, 32);
+            byte[] land = makeTileData(4, 0, 0, 32, 0, 32);
+            for (int i = 0; i <= 91; i++) {
+                if (i == 0 || i == 31) host.failNextMask = true;
+                ds.begin();
+                ds.capture(mixed, 256, 0, 0);
+                if (i >= 30) ds.capture(land, 320, 0, 0);
+                assertTrue(ds.draw(cam, 8, null));
+                assertEquals(i < 30 ? 1 : 2, fake.activeInstances.size());
+                assertEquals(i < 31 ? 1 : i < 91 ? 2 : 3, host.createdMasks);
+                assertEquals(i < 91 ? 0 : 1, ds.waterMasks().size());
+                assertEquals(i < 91 ? 0 : 1, ds.releaseCount());
+                fake.presentAndRelease();
+            }
+            ds.reset();
+            assertTrue(host.liveMasks.isEmpty());
+            assertEquals(host.posAllocs, host.posFrees);
         }
     }
 
@@ -357,13 +385,25 @@ class DistantSceneTest {
             ds.begin();
             ds.capture(mixed, 256, 0, 0);
             ds.capture(landOnly, 320, 0, 0);
-            assertTrue(ds.draw(cam, 8, waterHost, null), "Water mask failure on one tile must not kill all DH land");
+            assertTrue(ds.draw(cam, 8, null), "Water mask failure on one tile must not kill all DH land");
             assertFalse(ds.isFailed(), "Localized water mask failure should not permanently disable DistantScene");
             assertEquals(0, ds.waterMasks().size());
             assertTrue(waterHost.liveMasks.isEmpty());
             // Verify resident quads matches actually live meshes (no leaked quads!).
             assertTrue(ds.residentQuads() <= 9 && ds.residentQuads() >= 5,
                     "Resident quads must stay accurate after water mask failure: " + ds.residentQuads());
+
+            // Recover at a fixed camera without a tile eviction or world reset.
+            for (int i = 1; i <= 120; i++) {
+                ds.begin();
+                ds.capture(mixed, 256, 0, 0);
+                ds.capture(landOnly, 320, 0, 0);
+                assertTrue(ds.draw(cam, 8, null));
+                assertEquals(i < 30 ? 0 : 1, ds.waterMasks().size());
+                fake.presentAndRelease();
+            }
+            assertEquals(2, waterHost.createdMasks);
+            assertEquals(1, waterHost.posAllocs);
 
             // Case 2: mesh upload failure on a new tile -> must clean up any staged water mask, keep resident accurate,
             // and allow recovery on retry without leaking handles!
@@ -374,7 +414,7 @@ class DistantSceneTest {
             fake.failNextCreateMesh = true;
             ds.begin();
             ds.capture(failing, -320, 0, 0);
-            ds.draw(cam, 8, waterHost, null);
+            ds.draw(cam, 8, null);
             assertEquals(liveMeshesBefore, fake.liveMeshes.size(), "Failed upload must not leak native mesh");
             assertEquals(liveMasksBefore, waterHost.liveMasks.size(), "Failed upload must not leak water mask VBO");
             assertEquals(residentBefore, ds.residentQuads(), "Failed upload must not corrupt resident quad count");
@@ -386,7 +426,7 @@ class DistantSceneTest {
             assertTrue(waterHost.liveMasks.isEmpty());
             ds.begin();
             ds.capture(failing, -320, 0, 0);
-            assertTrue(ds.draw(cam, 8, waterHost, null));
+            assertTrue(ds.draw(cam, 8, null));
             assertEquals(1, fake.activeInstances.size());
             assertEquals(1, ds.waterMasks().size());
             assertEquals(5, ds.residentQuads());
@@ -410,7 +450,7 @@ class DistantSceneTest {
             ds.begin();
             ds.capture(primary, 200, 0, 0);
             ds.capture(secondary, 300, 0, 0);
-            assertTrue(ds.draw(cam1, 8, waterHost, null));
+            assertTrue(ds.draw(cam1, 8, null));
             assertEquals(8, ds.residentQuads());
             assertEquals(1, fake.activeInstances.size());
 
@@ -419,14 +459,14 @@ class DistantSceneTest {
             ds.begin();
             ds.capture(primary, 200, 0, 0);
             ds.capture(secondary, 300, 0, 0);
-            assertTrue(ds.draw(cam1, 8, waterHost, null));
+            assertTrue(ds.draw(cam1, 8, null));
             assertEquals(buildsAtCap, ds.buildCount(), "Over-cap tile must not rebuild repeatedly at same chunk");
 
             // Frame 3: change radius (chunks 8 -> 12) so primary (at x=200) must rebuild itself (still 8 quads):
             // effectiveResident = 8 - 8 = 0, 0 + 8 <= 10 -> MUST succeed replacing itself!
             ds.begin();
             ds.capture(primary, 200, 0, 0);
-            assertTrue(ds.draw(cam1, 12, waterHost, null));
+            assertTrue(ds.draw(cam1, 12, null));
             assertEquals(8, ds.residentQuads());
             assertEquals(1, fake.activeInstances.size());
 
@@ -434,7 +474,7 @@ class DistantSceneTest {
             for (int f = 0; f < 16; f++) {
                 ds.begin();
                 ds.capture(secondary, 300, 0, 0);
-                ds.draw(cam1, 8, waterHost, null);
+                ds.draw(cam1, 8, null);
             }
             assertEquals(4, ds.residentQuads());
             assertEquals(1, fake.activeInstances.size());
@@ -482,7 +522,7 @@ class DistantSceneTest {
             for (int f = 0; f < 10; f++) {
                 ds.begin();
                 for (int i = 0; i < tiles.length; i++) ds.capture(tiles[i], tx[i], 0, tz[i]);
-                ds.draw(cameraAt(f * 16.0, 120, 0), 8, waterHost, null);
+                ds.draw(cameraAt(f * 16.0, 120, 0), 8, null);
                 fake.presentAndRelease();
             }
             fake.scene.clearWorld(noopHost, false);
@@ -490,6 +530,7 @@ class DistantSceneTest {
 
             var bean = (com.sun.management.ThreadMXBean) java.lang.management.ManagementFactory.getThreadMXBean();
             long tid = Thread.currentThread().getId();
+            int allocationsBefore = waterHost.posAllocs;
             long allocBefore = bean.getThreadAllocatedBytes(tid);
             long t0 = System.nanoTime();
 
@@ -499,18 +540,23 @@ class DistantSceneTest {
                 var cam = cameraAt(ex, 120, 4.0);
                 ds.begin();
                 for (int i = 0; i < tiles.length; i++) ds.capture(tiles[i], tx[i], 0, tz[i]);
-                ds.draw(cam, 8, waterHost, null);
+                ds.draw(cam, 8, null);
                 assertEquals(ds.shownTileCount(), fake.activeInstances.size(),
                         "Shown tiles must equal active native instances on frame " + f);
                 assertTrue(waterHost.liveMasks.size() >= ds.waterMasks().size());
                 fake.presentAndRelease();
             }
             long elapsedUs = (System.nanoTime() - t0) / 1000L;
+            // 40 water faces split into at most 8x8 pieces, 18 floats each. From 4096 to
+            // 65536 floats there are at most five allocations, independent of the number of frames.
+            int flightAllocs = waterHost.posAllocs - allocationsBefore;
+            assertTrue(flightAllocs > 0 && flightAllocs <= 5, "Flight allocations: " + flightAllocs);
             long allocatedKiB = (bean.getThreadAllocatedBytes(tid) - allocBefore) / 1024L;
             System.out.println("DH_FLIGHT_METRIC elapsedUs=" + elapsedUs
                     + " allocatedKiB=" + allocatedKiB
                     + " builds=" + ds.buildCount()
                     + " waterMaskAllocs=" + waterHost.createdMasks
+                    + " measuredWaterPosAllocs=" + flightAllocs
                     + " waterPosAllocs=" + waterHost.posAllocs);
 
             // Simulate dimension switch / reload cleanup -> all native & GL handles return to 0.
@@ -546,7 +592,7 @@ class DistantSceneTest {
             ds.capture(equalDistB, 256, 0, 0);
             ds.capture(equalDistA, -304, 0, 0);
             ds.capture(nearWater, 160, 0, 0);
-            assertTrue(ds.draw(cam, 8, waterHost, null));
+            assertTrue(ds.draw(cam, 8, null));
             assertEquals(1, ds.waterMasks().size(), "Nearest small water tile must build before farther land");
             assertEquals(2, ds.shownTileCount(), "Frame 1 builds nearWater + deterministic first equal-distance tile");
 
@@ -556,7 +602,7 @@ class DistantSceneTest {
             ds.capture(equalDistB, 256, 0, 0);
             ds.capture(equalDistA, -304, 0, 0);
             ds.capture(nearWater, 160, 0, 0);
-            assertTrue(ds.draw(cam, 8, waterHost, null));
+            assertTrue(ds.draw(cam, 8, null));
             assertEquals(2, ds.waterMasks().size(), "Equal-distance small water tile must not starve");
         }
     }

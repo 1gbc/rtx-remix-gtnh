@@ -48,6 +48,9 @@ final class RenderOwnershipProbe {
         var stoneTexture = Class.forName("com.nvidia.rtxremix.gtnh.terrain.StoneSpriteTexture", false,
                 RenderOwnershipProbe.class.getClassLoader());
         require(stoneTexture.isAnnotationPresent(Lwjgl3Aware.class), "stone sprite upload must use LWJGL 3");
+        var waterHost = Class.forName("com.nvidia.rtxremix.gtnh.client.DistantScene$TerrainWaterHost", false,
+                RenderOwnershipProbe.class.getClassLoader());
+        require(waterHost.isAnnotationPresent(Lwjgl3Aware.class), "DH water allocator must use LWJGL 3");
         require(glfwInit(), "GLFW initialization");
         try {
             glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
