@@ -429,6 +429,70 @@ final class TerrainFaceLayers {
         return coordinate - MathHelper.floor_float(coordinate);
     }
 
+    /**
+     * Strips inverted inner-facing quads inset from integer block boundaries (such as TecTech
+     * {@code RenderDoubleSidedGlass} backfaces at {@code 0.001}/{@code 0.999}) so volumetric
+     * physical glass keeps only its single outward-wound watertight shell.
+     */
+    static int retainOutwardCubeFaces(ByteBuffer vertices, int count) {
+        int write = 0;
+        var source = vertices.duplicate();
+        for (int first = 0; first < count * STRIDE; first += QUAD_BYTES) {
+            if (isInsetDoubleSidedFace(vertices, first)) continue;
+            if (write != first) vertices.put(write, source, first, QUAD_BYTES);
+            write += QUAD_BYTES;
+        }
+        vertices.limit(write);
+        return write / STRIDE;
+    }
+
+    private static boolean isInsetDoubleSidedFace(ByteBuffer vertices, int first) {
+        for (int axis = 0; axis < 3; axis++) {
+            float normal = vertices.getFloat(first + 12 + axis * Float.BYTES);
+            if (Math.abs(normal) < 0.99f) continue;
+            float coord = 0f;
+            for (int corner = 0; corner < 4; corner++) {
+                coord += vertices.getFloat(first + corner * STRIDE + axis * Float.BYTES);
+            }
+            coord *= 0.25f;
+            float frac = coord - MathHelper.floor_float(coord);
+            // RenderDoubleSidedGlass places reversed inner faces at frac=0.001 (normal>0) or frac=0.999 (normal<0).
+            if (normal > 0f && frac > 0.0004f && frac < 0.01f) return true;
+            if (normal < 0f && frac > 0.99f && frac < 0.9996f) return true;
+            return false;
+        }
+        return false;
+    }
+
+    /**
+     * Insets exterior faces that still lie flush on integer block planes inward by {@code inset}
+     * along their normal so coplanar opaque frame strips (such as AE2 {@code GlassFrame}) rendered
+     * in {@code CUTOUT} stay cleanly in front of the dielectric surface without z-fighting.
+     * Faces already inset by {@link com.nvidia.rtxremix.core.TranslucentMediaBoundary} are left untouched.
+     */
+    static void insetFlushCubeFaces(ByteBuffer vertices, int count, float inset) {
+        for (int first = 0; first < count * STRIDE; first += QUAD_BYTES) {
+            for (int axis = 0; axis < 3; axis++) {
+                float normal = vertices.getFloat(first + 12 + axis * Float.BYTES);
+                if (Math.abs(normal) < 0.99f) continue;
+                int byteAxis = axis * Float.BYTES;
+                float coord = 0f;
+                for (int corner = 0; corner < 4; corner++) {
+                    coord += vertices.getFloat(first + corner * STRIDE + byteAxis);
+                }
+                coord *= 0.25f;
+                if (Math.abs(coord - Math.round(coord)) < 1e-4f) {
+                    float shift = -Math.copySign(inset, normal);
+                    for (int corner = 0; corner < 4; corner++) {
+                        int offset = first + corner * STRIDE + byteAxis;
+                        vertices.putFloat(offset, vertices.getFloat(offset) + shift);
+                    }
+                }
+                break;
+            }
+        }
+    }
+
     static int removeIdenticalQuads(ByteBuffer vertices, int count) {
         int quads = count / 4;
         var seen = new HashSet<ByteBuffer>();

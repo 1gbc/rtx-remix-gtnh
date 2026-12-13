@@ -158,8 +158,9 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
         } else {
             remixGtnh$sawOpaqueBlock = true;
             int type = block.getRenderType();
+            boolean customPass0Glass = glass != null && glass.isCustomPassZeroGlass();
             // Other render IDs dispatch to an ISimpleBlockRenderingHandler that can record its own GL commands.
-            if (!remixGtnh$standardDraw(type)) remixGtnh$opaqueSupported = false;
+            if (!customPass0Glass && !remixGtnh$standardDraw(type)) remixGtnh$opaqueSupported = false;
             if (glass != null && (glass.isClearGlass() || glass == TerrainScene.Layer.HOST_CUTOUT)) {
                 layer = glass;
                 validateIndustrialGlass = glass.isIndustrialGlass();
@@ -218,7 +219,15 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
         }
         if (end > start && start % 32 == 0 && end % 32 == 0) {
             int tint = captureAlbedo ? block.colorMultiplier(renderer.blockAccess, x, y, z) & 0xffffff : -1;
-            remixGtnh$recordRange(start, end, layer, tint);
+            if (!waterPass && layer.isInsetClearGlass()) {
+                int[] raw = tessellator.remixGtnh$vertices();
+                for (int quad = start; quad < end; quad += 32) {
+                    boolean frame = ForgeGlassCapture.isAe2FrameQuad(raw, quad, block);
+                    remixGtnh$recordRange(quad, quad + 32, frame ? TerrainScene.Layer.CUTOUT : layer, frame ? -1 : tint);
+                }
+            } else {
+                remixGtnh$recordRange(start, end, layer, tint);
+            }
         }
         return drew;
     }
@@ -288,7 +297,10 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
             return TerrainScene.Layer.FOLIAGE;
         }
         String id = Block.blockRegistry.getNameForObject(block);
-        if ("IC2:blockAlloyGlass".equalsIgnoreCase(id)) return TerrainScene.Layer.HOST_CUTOUT;
+        if ("IC2:blockAlloyGlass".equalsIgnoreCase(id)
+                || "EnderIO:blockFusedQuartz".equalsIgnoreCase(id)
+                || "appliedenergistics2:tile.BlockQuartzGlass".equalsIgnoreCase(id)
+                || "appliedenergistics2:tile.BlockQuartzLamp".equalsIgnoreCase(id)) return TerrainScene.Layer.HOST_CUTOUT;
         if ("gregtech:gt.blockmachines".equalsIgnoreCase(id)
                 || (id != null && id.startsWith("appliedenergistics2:tile.") && block.hasTileEntity(0))) {
             return TerrainScene.Layer.MACHINE;

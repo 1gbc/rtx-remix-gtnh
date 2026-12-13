@@ -348,30 +348,39 @@ public final class TranslucentMaterialRegistry {
                     false, false, false, 0f, 1, TranslucentFallbackPolicy.HOST_RASTER));
 
             // 2. GTNH 2.9.0 Industrial Glass profiles (verified from mod JAR bytecode + PNG RGBA histograms)
-            // GLASS_PH_RESISTANT.png: a0=0%, amid=75% (alpha=150, rgb=156,166,168), a255=25% -> atlas transmittance volume
+            // GLASS_PH_RESISTANT.png (meta 0): a0=0%, amid=75% (rgb=156,166,168, a=150), a255=25% -> slate-cyan lab glass
             putProfile(new TranslucentMaterialProfile(
                     "gtnh:gt_chemical_glass",
                     MaterialClass.PHYSICAL_TRANSLUCENT,
-                    new TranslucentSurface(1.52f, 0.96f, 0.98f, 0.97f, 0.45f, 0f, false),
+                    new TranslucentSurface(1.52f, 0.94f, 0.98f, 0.98f, 0.85f, 0f, true),
                     true, true, false, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
 
+            // NEUTRONIUM_COATED_UV_RESISTANT_GLASS.png (meta 1): a0=0%, amid=75% (amber-gold 255,192,0, a=128), a255=25%
             putProfile(new TranslucentMaterialProfile(
                     "gtnh:gt_uv_glass",
                     MaterialClass.PHYSICAL_TRANSLUCENT,
-                    new TranslucentSurface(1.54f, 0.95f, 0.93f, 0.84f, 0.40f, 0f, false),
+                    new TranslucentSurface(1.54f, 0.98f, 0.90f, 0.55f, 0.95f, 0f, true),
                     true, true, false, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
 
-            // REINFORCED_GLASS.png (meta 10): a0=50% (rgba=0,0,0,0), a255=50% -> clear volume + diffuse frame overlay
+            // REINFORCED_GLASS.png (meta 10): a0=50% (rgba=0,0,0,0), a255=50% (olive-steel frame) -> clear volume + diffuse overlay
             putProfile(new TranslucentMaterialProfile(
                     "gtnh:gt_reinforced_glass",
                     MaterialClass.PHYSICAL_TRANSLUCENT,
                     new TranslucentSurface(1.52f, 0.94f, 0.96f, 0.95f, 0.45f, 0f, true),
                     false, true, false, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
 
+            // gtnhlanth:casing.shielded_accelerator_glass: a0=0%, amid=75% (cyan-steel 127,172,183, a=148), a255=25%
             putProfile(new TranslucentMaterialProfile(
                     "gtnh:gt_shielding_glass",
                     MaterialClass.PHYSICAL_TRANSLUCENT,
-                    new TranslucentSurface(1.58f, 0.92f, 0.95f, 0.98f, 0.45f, 0f, false),
+                    new TranslucentSurface(1.58f, 0.92f, 0.95f, 0.98f, 0.95f, 0f, true),
+                    true, true, true, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
+
+            // NANITE_SHIELDING_FRAME.png (meta 5): a0=0%, amid=100% (electric sapphire 0,95,255, a=153), a255=0%
+            putProfile(new TranslucentMaterialProfile(
+                    "gtnh:gt_nanite_shielding_glass",
+                    MaterialClass.PHYSICAL_TRANSLUCENT,
+                    new TranslucentSurface(1.60f, 0.72f, 0.88f, 1.00f, 1.25f, 0f, false),
                     true, true, true, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
 
             // EXOFOUNDRY_GLASS.png & CTM 0..4.png (gt.blockglass1@7): opaque gold/black checkered frame (a=255)
@@ -383,23 +392,130 @@ public final class TranslucentMaterialRegistry {
                     new TranslucentSurface(1.56f, 0.76f, 0.77f, 0.80f, 1.40f, 0f, true),
                     false, true, false, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
 
+            // NANOCHIP_GLASS.png (meta 8): a255=44% silver-gray frame + amid=56% pure black rgb=(0,0,0) a=150 ->
+            // diffuseLayer=true + calibrated dark smoked volume so interior stays translucent rather than pitch-black.
+            putProfile(new TranslucentMaterialProfile(
+                    "gtnh:gt_nanochip_glass",
+                    MaterialClass.PHYSICAL_TRANSLUCENT,
+                    new TranslucentSurface(1.58f, 0.48f, 0.50f, 0.54f, 1.20f, 0f, true),
+                    false, true, false, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
+
+            // BEC_GLASS.png (meta 9): a0=0%, amid=100% (pale crystal-silver 230,230,230, a=87), a255=0%
+            putProfile(new TranslucentMaterialProfile(
+                    "gtnh:gt_bec_glass",
+                    MaterialClass.PHYSICAL_TRANSLUCENT,
+                    new TranslucentSurface(1.62f, 0.96f, 0.98f, 1.00f, 1.35f, 0f, false),
+                    true, true, true, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
+
+            // OMNI_PURPOSE_INFINITY_FUSED_GLASS.png (meta 2, 16x144 anim): amid=75% orchid-violet (229,148,234, a=89)
             putProfile(new TranslucentMaterialProfile(
                     "gtnh:gt_exotic_glass",
                     MaterialClass.PHYSICAL_TRANSLUCENT,
-                    new TranslucentSurface(1.65f, 0.96f, 0.98f, 1.00f, 0.50f, 0f, false),
+                    new TranslucentSurface(1.65f, 0.97f, 0.86f, 0.99f, 1.15f, 0f, true),
                     true, true, true, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
 
+            // GLASS_QUARK_CONTAINMENT.png (meta 3, 16x320 anim): amid=54% electric cyan-blue (0,118,230, a=113), a255=46%
+            putProfile(new TranslucentMaterialProfile(
+                    "gtnh:gt_quark_glass",
+                    MaterialClass.PHYSICAL_TRANSLUCENT,
+                    new TranslucentSurface(1.66f, 0.70f, 0.92f, 1.00f, 1.25f, 0f, true),
+                    true, true, true, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
+
+            // HAWKING_GLASS.png (meta 4): amid=77% deep violet (127,0,179, a=89), a255=23% royal purple frame
             putProfile(new TranslucentMaterialProfile(
                     "gtnh:gt_hawking_glass",
                     MaterialClass.PHYSICAL_TRANSLUCENT,
-                    new TranslucentSurface(1.70f, 0.94f, 0.96f, 1.00f, 0.50f, 0f, false),
+                    new TranslucentSurface(1.70f, 0.90f, 0.78f, 1.00f, 1.35f, 0f, true),
                     true, true, true, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
 
+            // GLASS_TINTED_INDUSTRIAL_*.png (metas 0..2, 4..15): amid=100% pure dyed industrial glass (a=149)
             putProfile(new TranslucentMaterialProfile(
                     "gtnh:gt_tinted_industrial_glass",
                     MaterialClass.PHYSICAL_TRANSLUCENT,
-                    new TranslucentSurface(1.52f, 0.96f, 0.96f, 0.96f, 0.40f, 0f, false),
+                    new TranslucentSurface(1.52f, 0.96f, 0.96f, 0.96f, 1.25f, 0f, false),
                     true, true, false, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
+
+            // GLASS_TINTED_INDUSTRIAL_BLACK.png (meta 3): amid=100% rgb=(0,0,0) a=149 -> calibrated dark smoked volume
+            putProfile(new TranslucentMaterialProfile(
+                    "gtnh:gt_tinted_industrial_glass_black",
+                    MaterialClass.PHYSICAL_TRANSLUCENT,
+                    new TranslucentSurface(1.52f, 0.22f, 0.22f, 0.24f, 1.00f, 0f, true),
+                    false, true, false, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
+
+            // GoodGenerator:antimatterContainmentCasing.png: a0=56% (a0rgb=0,0,0), a255=44% steel frame -> diffuse overlay
+            putProfile(new TranslucentMaterialProfile(
+                    "gtnh:gg_antimatter_glass",
+                    MaterialClass.PHYSICAL_TRANSLUCENT,
+                    new TranslucentSurface(1.62f, 0.92f, 0.96f, 0.99f, 1.20f, 0f, true),
+                    false, true, false, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
+
+            // BloodArsenal:blood_stained_glass.png: a0=0%, amid=100% crimson (195,27,18, a=101)
+            putProfile(new TranslucentMaterialProfile(
+                    "gtnh:blood_stained_glass",
+                    MaterialClass.PHYSICAL_TRANSLUCENT,
+                    new TranslucentSurface(1.52f, 0.92f, 0.45f, 0.40f, 1.35f, 0f, false),
+                    true, true, false, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
+
+            // Botania:manaGlass.png: a0=0%, amid=100% luminous azure (177,189,255, a=51), light=15
+            putProfile(new TranslucentMaterialProfile(
+                    "gtnh:botania_mana_glass",
+                    MaterialClass.PHYSICAL_TRANSLUCENT,
+                    new TranslucentSurface(1.52f, 0.84f, 0.89f, 1.00f, 1.55f, 0f, false),
+                    true, true, true, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
+
+            // Botania:elfGlass0..3.png: a0=0%, amid=100% luminous aquamarine (177,253,255, a=54), light=15
+            putProfile(new TranslucentMaterialProfile(
+                    "gtnh:botania_elf_glass",
+                    MaterialClass.PHYSICAL_TRANSLUCENT,
+                    new TranslucentSurface(1.53f, 0.80f, 0.99f, 1.00f, 1.55f, 0f, false),
+                    true, true, true, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
+
+            // Botania:bifrost.png (16x288 anim): a0=0%, amid=100% animated rainbow prism (a=45), light=15
+            putProfile(new TranslucentMaterialProfile(
+                    "gtnh:botania_bifrost_glass",
+                    MaterialClass.PHYSICAL_TRANSLUCENT,
+                    new TranslucentSurface(1.58f, 0.97f, 0.97f, 0.99f, 1.65f, 0f, false),
+                    true, true, true, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
+
+            // Thaumcraft:warded_glass_1..47.png (32x32 CTM): bronze frame (a255) + arcane steel-blue pane (a=53..65)
+            putProfile(new TranslucentMaterialProfile(
+                    "gtnh:thaumcraft_warded_glass",
+                    MaterialClass.PHYSICAL_TRANSLUCENT,
+                    new TranslucentSurface(1.56f, 0.76f, 0.86f, 0.96f, 1.35f, 0f, true),
+                    false, true, false, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
+
+            // TecTech:blockQuantumGlass.png: deep navy frame (a255=23%) + sapphire pane (0,73,131, a=66); inner backfaces stripped
+            putProfile(new TranslucentMaterialProfile(
+                    "gtnh:tectech_quantum_glass",
+                    MaterialClass.PHYSICAL_TRANSLUCENT,
+                    new TranslucentSurface(1.65f, 0.36f, 0.68f, 0.96f, 1.35f, 0f, true),
+                    false, true, true, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
+
+            // TecTech:blockSpatiallyTranscendentGravitationalLens.png: royal violet frame (44%) + magenta-violet lens (152,42,152, a=95)
+            putProfile(new TranslucentMaterialProfile(
+                    "gtnh:tectech_godforge_glass",
+                    MaterialClass.PHYSICAL_TRANSLUCENT,
+                    new TranslucentSurface(1.74f, 0.80f, 0.44f, 0.86f, 1.30f, 0f, true),
+                    false, true, true, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
+
+            // EnderIO:blockFusedQuartz (Pass 0, ConnectedTextureRenderer): all 6 metas share IOR 1.52 across connected groups
+            putProfile(new TranslucentMaterialProfile(
+                    "gtnh:enderio_fused_quartz",
+                    MaterialClass.PHYSICAL_TRANSLUCENT,
+                    new TranslucentSurface(1.52f, 0.95f, 0.97f, 0.98f, 0.55f, 0f, true),
+                    false, true, false, 0f, 0, TranslucentFallbackPolicy.CUTOUT));
+
+            putProfile(new TranslucentMaterialProfile(
+                    "gtnh:enderio_enlightened_glass",
+                    MaterialClass.PHYSICAL_TRANSLUCENT,
+                    new TranslucentSurface(1.52f, 0.99f, 0.97f, 0.91f, 0.65f, 0f, true),
+                    false, true, true, 0f, 0, TranslucentFallbackPolicy.CUTOUT));
+
+            putProfile(new TranslucentMaterialProfile(
+                    "gtnh:enderio_dark_glass",
+                    MaterialClass.PHYSICAL_TRANSLUCENT,
+                    new TranslucentSurface(1.52f, 0.26f, 0.28f, 0.32f, 0.95f, 0f, true),
+                    false, true, false, 0f, 0, TranslucentFallbackPolicy.CUTOUT));
 
             // BWBlocksGlass.shouldSideBeRendered culls against ANY BWBlocksGlass regardless of tier metadata,
             // Keep one lower IOR across the tiers, including where a shared face is culled.
@@ -432,8 +548,14 @@ public final class TranslucentMaterialRegistry {
             putProfile(new TranslucentMaterialProfile(
                     "gtnh:ae2_quartz_glass",
                     MaterialClass.PHYSICAL_TRANSLUCENT,
-                    new TranslucentSurface(TranslucentMaterialProfile.QUARTZ_GLASS_IOR, 0.96f, 0.98f, 0.99f, 0.40f, 0f, true),
-                    false, true, true, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
+                    new TranslucentSurface(TranslucentMaterialProfile.QUARTZ_GLASS_IOR, 0.95f, 0.98f, 0.99f, 0.50f, 0f, true),
+                    false, true, false, 0f, 0, TranslucentFallbackPolicy.CUTOUT));
+
+            putProfile(new TranslucentMaterialProfile(
+                    "gtnh:ae2_quartz_lamp",
+                    MaterialClass.PHYSICAL_TRANSLUCENT,
+                    new TranslucentSurface(TranslucentMaterialProfile.QUARTZ_GLASS_IOR, 0.99f, 0.98f, 0.93f, 0.55f, 0f, true),
+                    false, true, true, 0f, 0, TranslucentFallbackPolicy.CUTOUT));
 
             // 3. Vanilla block rules
             addRule(new BlockRule("minecraft:glass", -1, -1, MaterialClass.PHYSICAL_TRANSLUCENT,
@@ -476,31 +598,37 @@ public final class TranslucentMaterialRegistry {
             addRule(new BlockRule("minecraft:flowing_water", -1, -1, MaterialClass.PHYSICAL_TRANSLUCENT,
                     "vanilla:water", GeometryKind.FLUID_SURFACE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
 
-            // 4. Verified GTNH 2.9.0 GregTech / BartWorks / Lanthanides / IC2 standard-cube industrial glass rules
-            // gregtech:gt.blockglass1 (BlockGlass1.java, getRenderBlockPass() == 1, standard cube)
+            // 4. Verified GTNH 2.9.0 GlassTier (0~61) + IC2 / Lanthanides industrial glass rules
+            // gregtech:gt.blockglass1 (BlockGlass1.java, getRenderBlockPass() == 1, GTRendererCasing)
             addRule(new BlockRule("gregtech:gt.blockglass1", 0, 0, MaterialClass.PHYSICAL_TRANSLUCENT,
                     "gtnh:gt_chemical_glass", GeometryKind.FULL_CUBE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
             addRule(new BlockRule("gregtech:gt.blockglass1", 1, 1, MaterialClass.PHYSICAL_TRANSLUCENT,
                     "gtnh:gt_uv_glass", GeometryKind.FULL_CUBE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
-            addRule(new BlockRule("gregtech:gt.blockglass1", 2, 3, MaterialClass.PHYSICAL_TRANSLUCENT,
+            addRule(new BlockRule("gregtech:gt.blockglass1", 2, 2, MaterialClass.PHYSICAL_TRANSLUCENT,
                     "gtnh:gt_exotic_glass", GeometryKind.FULL_CUBE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
+            addRule(new BlockRule("gregtech:gt.blockglass1", 3, 3, MaterialClass.PHYSICAL_TRANSLUCENT,
+                    "gtnh:gt_quark_glass", GeometryKind.FULL_CUBE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
             addRule(new BlockRule("gregtech:gt.blockglass1", 4, 4, MaterialClass.PHYSICAL_TRANSLUCENT,
                     "gtnh:gt_hawking_glass", GeometryKind.FULL_CUBE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
             addRule(new BlockRule("gregtech:gt.blockglass1", 5, 5, MaterialClass.PHYSICAL_TRANSLUCENT,
-                    "gtnh:gt_shielding_glass", GeometryKind.FULL_CUBE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
+                    "gtnh:gt_nanite_shielding_glass", GeometryKind.FULL_CUBE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
             // Meta 6 is Spinmatron_Chamber_Grate — NOT glass! Keep as cutout.
             addRule(new BlockRule("gregtech:gt.blockglass1", 6, 6, MaterialClass.CUTOUT,
                     null, GeometryKind.EXCLUDED_NON_TRANSLUCENT, 1, TranslucentFallbackPolicy.CUTOUT, true));
             addRule(new BlockRule("gregtech:gt.blockglass1", 7, 7, MaterialClass.PHYSICAL_TRANSLUCENT,
                     "gtnh:gt_exofoundry_glass", GeometryKind.FULL_CUBE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
-            addRule(new BlockRule("gregtech:gt.blockglass1", 8, 9, MaterialClass.PHYSICAL_TRANSLUCENT,
-                    "gtnh:gt_shielding_glass", GeometryKind.FULL_CUBE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
+            addRule(new BlockRule("gregtech:gt.blockglass1", 8, 8, MaterialClass.PHYSICAL_TRANSLUCENT,
+                    "gtnh:gt_nanochip_glass", GeometryKind.FULL_CUBE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
+            addRule(new BlockRule("gregtech:gt.blockglass1", 9, 9, MaterialClass.PHYSICAL_TRANSLUCENT,
+                    "gtnh:gt_bec_glass", GeometryKind.FULL_CUBE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
             addRule(new BlockRule("gregtech:gt.blockglass1", 10, 10, MaterialClass.PHYSICAL_TRANSLUCENT,
                     "gtnh:gt_reinforced_glass", GeometryKind.FULL_CUBE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
 
-            // gregtech:gt.blocktintedglass (BlockTintedIndustrialGlass.java, meta 0..15, pass 1, standard cube)
+            // gregtech:gt.blocktintedglass (BlockTintedIndustrialGlass.java, meta 0..15, pass 1, GTRendererCasing)
             addRule(new BlockRule("gregtech:gt.blocktintedglass", 0, 15, MaterialClass.PHYSICAL_TRANSLUCENT,
                     "gtnh:gt_tinted_industrial_glass", GeometryKind.FULL_CUBE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
+            addRule(new BlockRule("gregtech:gt.blocktintedglass", 3, 3, MaterialClass.PHYSICAL_TRANSLUCENT,
+                    "gtnh:gt_tinted_industrial_glass_black", GeometryKind.FULL_CUBE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
 
             // bartworks:BW_TieredGlass (BWBlocksGlass.java, meta 0..10 HV..UXV, pass 1, standard cube)
             addRule(new BlockRule("bartworks:BW_TieredGlass", 0, 5, MaterialClass.PHYSICAL_TRANSLUCENT,
@@ -514,6 +642,46 @@ public final class TranslucentMaterialRegistry {
             addRule(new BlockRule("bartworks:BW_ExtraGlass", 1, 5, MaterialClass.PHYSICAL_TRANSLUCENT,
                     "gtnh:bw_transparent_borosilicate_glass", GeometryKind.FULL_CUBE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
 
+            // GoodGenerator:antimatterContainmentCasing (BlockFrame.java, pass 1, standard cube, binary alpha)
+            addRule(new BlockRule("GoodGenerator:antimatterContainmentCasing", 0, 0, MaterialClass.PHYSICAL_TRANSLUCENT,
+                    "gtnh:gg_antimatter_glass", GeometryKind.FULL_CUBE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
+
+            // BloodArsenal:blood_stained_glass (BlockBloodStainedGlass.java, pass 1, standard cube)
+            addRule(new BlockRule("BloodArsenal:blood_stained_glass", -1, -1, MaterialClass.PHYSICAL_TRANSLUCENT,
+                    "gtnh:blood_stained_glass", GeometryKind.FULL_CUBE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
+
+            // Botania:manaGlass / elfGlass / bifrostPerm (pass 1, standard cube, light 15)
+            addRule(new BlockRule("Botania:manaGlass", -1, -1, MaterialClass.PHYSICAL_TRANSLUCENT,
+                    "gtnh:botania_mana_glass", GeometryKind.FULL_CUBE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
+            addRule(new BlockRule("Botania:elfGlass", -1, -1, MaterialClass.PHYSICAL_TRANSLUCENT,
+                    "gtnh:botania_elf_glass", GeometryKind.FULL_CUBE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
+            addRule(new BlockRule("Botania:bifrostPerm", -1, -1, MaterialClass.PHYSICAL_TRANSLUCENT,
+                    "gtnh:botania_bifrost_glass", GeometryKind.FULL_CUBE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
+
+            // Thaumcraft:blockCosmeticOpaque@2 (Warded Glass, pass 1, 47-icon CTM ISBRH; metas 0/1 are Amber)
+            addRule(new BlockRule("Thaumcraft:blockCosmeticOpaque", 2, 2, MaterialClass.PHYSICAL_TRANSLUCENT,
+                    "gtnh:thaumcraft_warded_glass", GeometryKind.FULL_CUBE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
+
+            // TecTech Quantum Glass & Gravitational Lens (pass 1, RenderDoubleSidedGlass with inner backfaces stripped)
+            addRule(new BlockRule("tectech:tile.quantumGlass", -1, -1, MaterialClass.PHYSICAL_TRANSLUCENT,
+                    "gtnh:tectech_quantum_glass", GeometryKind.FULL_CUBE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
+            addRule(new BlockRule("tectech:tile.spatiallyTranscendentGravitationalLens", -1, -1, MaterialClass.PHYSICAL_TRANSLUCENT,
+                    "gtnh:tectech_godforge_glass", GeometryKind.FULL_CUBE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
+
+            // EnderIO:blockFusedQuartz (meta 0..5, pass 0, ConnectedTextureRenderer; painted blocks auto-fallback)
+            addRule(new BlockRule("EnderIO:blockFusedQuartz", 0, 1, MaterialClass.PHYSICAL_TRANSLUCENT,
+                    "gtnh:enderio_fused_quartz", GeometryKind.FULL_CUBE, 0, TranslucentFallbackPolicy.CUTOUT, true));
+            addRule(new BlockRule("EnderIO:blockFusedQuartz", 2, 3, MaterialClass.PHYSICAL_TRANSLUCENT,
+                    "gtnh:enderio_enlightened_glass", GeometryKind.FULL_CUBE, 0, TranslucentFallbackPolicy.CUTOUT, true));
+            addRule(new BlockRule("EnderIO:blockFusedQuartz", 4, 5, MaterialClass.PHYSICAL_TRANSLUCENT,
+                    "gtnh:enderio_dark_glass", GeometryKind.FULL_CUBE, 0, TranslucentFallbackPolicy.CUTOUT, true));
+
+            // AE2 Quartz Glass & Vibrant Quartz Glass (pass 0, RenderQuartzGlass; GlassFrame stays in CUTOUT)
+            addRule(new BlockRule("appliedenergistics2:tile.BlockQuartzGlass", -1, -1, MaterialClass.PHYSICAL_TRANSLUCENT,
+                    "gtnh:ae2_quartz_glass", GeometryKind.FULL_CUBE, 0, TranslucentFallbackPolicy.CUTOUT, true));
+            addRule(new BlockRule("appliedenergistics2:tile.BlockQuartzLamp", -1, -1, MaterialClass.PHYSICAL_TRANSLUCENT,
+                    "gtnh:ae2_quartz_lamp", GeometryKind.FULL_CUBE, 0, TranslucentFallbackPolicy.CUTOUT, true));
+
             // gtnhlanth:casing.shielded_accelerator_glass (BlockShieldedAccGlass.java, pass 1, standard cube)
             addRule(new BlockRule("gtnhlanth:casing.shielded_accelerator_glass", -1, -1, MaterialClass.PHYSICAL_TRANSLUCENT,
                     "gtnh:gt_shielding_glass", GeometryKind.FULL_CUBE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
@@ -522,17 +690,7 @@ public final class TranslucentMaterialRegistry {
             addRule(new BlockRule("IC2:blockAlloyGlass", -1, -1, MaterialClass.PHYSICAL_TRANSLUCENT,
                     "gtnh:ic2_reinforced_glass", GeometryKind.FULL_CUBE, 0, TranslucentFallbackPolicy.CUTOUT, true));
 
-            // 5. Custom ISBRH / CTM / double-sided glass blocks (safe HOST_RASTER fallback with optical profiles staged)
-            addRule(new BlockRule("appliedenergistics2:tile.BlockQuartzGlass", -1, -1, MaterialClass.ALPHA_BLEND,
-                    "gtnh:ae2_quartz_glass", GeometryKind.CUSTOM_CTM_HOST_FALLBACK, 0, TranslucentFallbackPolicy.HOST_RASTER, true));
-            addRule(new BlockRule("appliedenergistics2:tile.BlockQuartzLamp", -1, -1, MaterialClass.ALPHA_BLEND,
-                    "gtnh:ae2_quartz_glass", GeometryKind.CUSTOM_CTM_HOST_FALLBACK, 0, TranslucentFallbackPolicy.HOST_RASTER, true));
-            addRule(new BlockRule("tectech:tile.quantumGlass", -1, -1, MaterialClass.ALPHA_BLEND,
-                    "gtnh:gt_exotic_glass", GeometryKind.CUSTOM_CTM_HOST_FALLBACK, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
-            addRule(new BlockRule("tectech:tile.spatiallyTranscendentGravitationalLens", -1, -1, MaterialClass.ALPHA_BLEND,
-                    "gtnh:gt_hawking_glass", GeometryKind.CUSTOM_CTM_HOST_FALLBACK, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
-            addRule(new BlockRule("EnderIO:blockFusedQuartz", -1, -1, MaterialClass.ALPHA_BLEND,
-                    "gtnh:ae2_quartz_glass", GeometryKind.CUSTOM_CTM_HOST_FALLBACK, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
+            // 5. Remaining custom ISBRH / CTM glass blocks kept in safe HOST_RASTER fallback
             addRule(new BlockRule("Railcraft:glass", -1, -1, MaterialClass.ALPHA_BLEND,
                     "gtnh:gt_tinted_industrial_glass", GeometryKind.CUSTOM_CTM_HOST_FALLBACK, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
             addRule(new BlockRule("chisel:glass", -1, -1, MaterialClass.ALPHA_BLEND,

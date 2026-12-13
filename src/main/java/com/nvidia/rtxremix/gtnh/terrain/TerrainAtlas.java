@@ -55,7 +55,7 @@ final class TerrainAtlas implements AutoCloseable {
     private Material foliage;
     private Material foliageSss;
     private final Map<GlassMaterial, Material> glassMaterials = new HashMap<>();
-    private final StainedGlassVolumes.Tint[][] glassTints = new StainedGlassVolumes.Tint[6][16];
+    private final StainedGlassVolumes.Tint[][] glassTints = new StainedGlassVolumes.Tint[7][16];
     private final Map<DecorativeMaterial, Material> decorativeMaterials = new HashMap<>();
 
     private TerrainAtlas(RemixAPI api, RendererScene scene, LongSupplier nextHash, int sourceTexture,
@@ -231,6 +231,12 @@ final class TerrainAtlas implements AutoCloseable {
         var tinkers = optics.tinkersStainedGlassBlock();
         loadTexturedGlassTints(pixels, width, height, tinkers == null ? optics.tinkersStainedPaneBlock() : tinkers,
                 0.30f, glassTints[3]);
+        var gtTinted = optics.gtTintedGlassBlock();
+        if (gtTinted != null) {
+            for (int dye = 0; dye < 16; dye++) {
+                glassTints[6][dye] = StainedGlassVolumes.sample(pixels, width, height, gtTinted.getIcon(2, dye));
+            }
+        }
     }
 
     private static void loadTexturedGlassTints(ByteBuffer pixels, int width, int height, net.minecraft.block.Block block,
@@ -245,6 +251,7 @@ final class TerrainAtlas implements AutoCloseable {
 
     boolean usesGlassDyes(TerrainScene.Layer layer) {
         if (layer != TerrainScene.Layer.STAINED_GLASS && layer != TerrainScene.Layer.STAINED_GLASS_PANE
+                && layer != TerrainScene.Layer.GT_TINTED_INDUSTRIAL_GLASS
                 && !layer.isTexturedStainedGlass()) return false;
         var profile = optics.volumeProfile(layer);
         return profile.sampleAtlasTransmittance() && profile.surface().thinWallThickness() == 0f
@@ -268,16 +275,10 @@ final class TerrainAtlas implements AutoCloseable {
             case DECAL -> decal == null ? (decal = createMaterial(true, true, DECAL_ALPHA_THRESHOLD, null, false, true)) : decal;
             case FOLIAGE, TALL_GRASS, LEAVES -> useSss && pbr.sssAlbedo() != 0 ? foliageSssMaterial() : foliageMaterial();
             // Both models have distinct entry and exit surfaces, so the native volume measures their actual thickness.
-            case STAINED_GLASS, STAINED_GLASS_PANE, CLEAR_GLASS, CLEAR_GLASS_PANE, ICE,
-                    IC2_REINFORCED_GLASS, BW_BOROSILICATE_GLASS, BW_HIGH_TIER_BOROSILICATE_GLASS,
-                    BW_EXTRA_BOROSILICATE_GLASS, BW_TRANSPARENT_BOROSILICATE_GLASS, GT_EXOFOUNDRY_GLASS, BUILDCRAFT_OIL,
-                    FUTURE_GLASS, ZTONES_GLASS, TINKERS_STAINED_GLASS, TINKERS_STAINED_GLASS_PANE,
-                    CHISEL_BUBBLE_GLASS, CHISEL_PANEL_GLASS, CHISEL_FANCY_GLASS, CHISEL_BORDERLESS_GLASS,
-                    CHISEL_FORESTRY_GLASS, CHISEL_STAINED_GLASS_PANE ->
-                    glassMaterials.computeIfAbsent(new GlassMaterial(layer.profileId(), dye),
-                            ignored -> createGlassMaterial(layer, dye));
             case WATER, WATER_COLD, WATER_SWAMP -> throw new IllegalArgumentException("Water has its own materials");
             case TRANSLUCENT_FALLBACK, HOST_CUTOUT -> throw new IllegalArgumentException("Host-only terrain has no RTX material");
+            default -> glassMaterials.computeIfAbsent(new GlassMaterial(layer.profileId(), dye),
+                    ignored -> createGlassMaterial(layer, dye));
         };
     }
 
@@ -292,6 +293,7 @@ final class TerrainAtlas implements AutoCloseable {
                 case TINKERS_STAINED_GLASS, TINKERS_STAINED_GLASS_PANE -> 3;
                 case CHISEL_BUBBLE_GLASS, CHISEL_PANEL_GLASS, CHISEL_FANCY_GLASS, CHISEL_BORDERLESS_GLASS,
                         CHISEL_FORESTRY_GLASS, CHISEL_STAINED_GLASS_PANE -> 4;
+                case GT_TINTED_INDUSTRIAL_GLASS -> 6;
                 default -> 0;
             };
             var tint = glassTints[shape][dye];

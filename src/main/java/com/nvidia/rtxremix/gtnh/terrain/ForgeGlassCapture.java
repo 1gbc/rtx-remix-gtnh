@@ -51,7 +51,7 @@ public final class ForgeGlassCapture {
         if (!isWellFormedQuadRange(raw, start, end, primitive, hasTexture)) {
             return new Decision(Status.INCOMPLETE_CAPTURE, Layer.HOST_CUTOUT, false);
         }
-        if (!matchesBlockSprites(raw, start, end, block, meta)) {
+        if (!matchesBlockSprites(raw, start, end, block, meta, layer.isInsetClearGlass())) {
             return new Decision(Status.HOST_FALLBACK, Layer.HOST_CUTOUT, false);
         }
         return new Decision(Status.CAPTURED, layer, optics.usesDiffuseLayer(layer));
@@ -85,16 +85,27 @@ public final class ForgeGlassCapture {
     }
 
     public static boolean matchesBlockSprites(int[] raw, int start, int end, Block block, int meta) {
+        return matchesBlockSprites(raw, start, end, block, meta, false);
+    }
+
+    static boolean matchesBlockSprites(int[] raw, int start, int end, Block block, int meta, boolean allowAe2Frame) {
         if (block == null || raw == null || end <= start || end > raw.length
                 || start % INTS_PER_QUAD != 0 || end % INTS_PER_QUAD != 0) {
             return false;
         }
         var sprites = blockSprites(block, meta);
+        var frame = allowAe2Frame ? SpriteBounds.of(ModGlassSprites.ae2FrameIcon(block)) : null;
         if (sprites.isEmpty()) return false;
         for (int quad = start; quad < end; quad += INTS_PER_QUAD) {
-            if (!matchesAny(raw, quad, sprites)) return false;
+            if (!matchesAny(raw, quad, sprites) && (frame == null || !matchesSprite(raw, quad, frame))) return false;
         }
         return true;
+    }
+
+    public static boolean isAe2FrameQuad(int[] raw, int quadStart, Block block) {
+        if (block == null || raw == null || quadStart < 0 || quadStart + INTS_PER_QUAD > raw.length) return false;
+        var frame = SpriteBounds.of(ModGlassSprites.ae2FrameIcon(block));
+        return frame != null && matchesSprite(raw, quadStart, frame);
     }
 
     private static List<SpriteBounds> blockSprites(Block block, int meta) {
@@ -104,6 +115,7 @@ public final class ForgeGlassCapture {
             if (icon != null) icons.add(icon);
         }
         TinkersGlassSprites.append(block, meta, icons);
+        ModGlassSprites.append(block, meta, icons);
         var sprites = new ArrayList<SpriteBounds>(icons.size());
         for (var icon : icons) {
             var bounds = SpriteBounds.of(icon);
@@ -114,18 +126,18 @@ public final class ForgeGlassCapture {
 
     private static boolean matchesAny(int[] raw, int quadStart, List<SpriteBounds> sprites) {
         for (var sprite : sprites) {
-            boolean allMatch = true;
-            for (int v = 0; v < 4; v++) {
-                int base = quadStart + v * INTS_PER_VERTEX;
-                float u = Float.intBitsToFloat(raw[base + 3]);
-                float tv = Float.intBitsToFloat(raw[base + 4]);
-                if (!sprite.contains(u, tv)) {
-                    allMatch = false;
-                    break;
-                }
-            }
-            if (allMatch) return true;
+            if (matchesSprite(raw, quadStart, sprite)) return true;
         }
         return false;
+    }
+
+    private static boolean matchesSprite(int[] raw, int quadStart, SpriteBounds sprite) {
+        for (int v = 0; v < 4; v++) {
+            int base = quadStart + v * INTS_PER_VERTEX;
+            float u = Float.intBitsToFloat(raw[base + 3]);
+            float tv = Float.intBitsToFloat(raw[base + 4]);
+            if (!sprite.contains(u, tv)) return false;
+        }
+        return true;
     }
 }

@@ -158,12 +158,18 @@ class TranslucentMaterialRegistryTest {
         assertFalse(registry.resolve("gregtech:gt.blockglass1", 7).profile().sampleAtlasTransmittance());
         assertEquals("gtnh:gt_reinforced_glass", registry.resolve("gregtech:gt.blockglass1", 10).profile().id());
 
-        // gregtech:gt.blocktintedglass 0..15
+        // gregtech:gt.blocktintedglass 0..15 (meta 3 Black has RGB=0,0,0 PNG -> calibrated smoked diffuse overlay)
         for (int dye = 0; dye < 16; dye++) {
             var tinted = registry.resolve("gregtech:gt.blocktintedglass", dye);
             assertNotNull(tinted);
             assertTrue(tinted.isEligibleForNativeCapture());
-            assertTrue(tinted.profile().sampleAtlasTransmittance());
+            if (dye == 3) {
+                assertEquals("gtnh:gt_tinted_industrial_glass_black", tinted.profile().id());
+                assertTrue(tinted.profile().isClearDiffuseOverlay());
+            } else {
+                assertEquals("gtnh:gt_tinted_industrial_glass", tinted.profile().id());
+                assertTrue(tinted.profile().sampleAtlasTransmittance());
+            }
         }
 
         // bartworks:BW_TieredGlass 0..10 (HV..UXV borosilicate glass)
@@ -186,11 +192,8 @@ class TranslucentMaterialRegistryTest {
         assertTrue(ic2.isEligibleForNativeCapture());
         assertEquals(0, ic2.expectedRenderPass());
 
-        // CTM / ISBRH / TESR containers stay safely in HOST_RASTER fallback
+        // Remaining unverified CTM / ISBRH / TESR containers stay safely in HOST_RASTER fallback
         for (String fallbackId : new String[]{
-                "appliedenergistics2:tile.BlockQuartzGlass",
-                "tectech:tile.quantumGlass",
-                "EnderIO:blockFusedQuartz",
                 "Railcraft:glass",
                 "chisel:glass",
                 "ae2fc:certus_quartz_tank",
@@ -209,6 +212,91 @@ class TranslucentMaterialRegistryTest {
         assertNotNull(crystalChest);
         assertTrue(crystalChest.requiresHostFallback());
         assertNull(registry.resolve("IronChest:BlockIronChest", 0));
+    }
+
+    @Test
+    void classifiesAllSixtyGtnhGlassTierChannelBlocks() {
+        var registry = TranslucentMaterialRegistry.defaults();
+        int eligibleCount = 0;
+
+        // Tier 3 (HV): BW_TieredGlass@0, minecraft:glass@0, EnderIO:blockFusedQuartz@0..5 (8)
+        assertTrue(registry.resolve("minecraft:glass", 0).isEligibleForNativeCapture());
+        eligibleCount++;
+        for (int meta = 0; meta < 6; meta++) {
+            var eio = registry.resolve("EnderIO:blockFusedQuartz", meta);
+            assertNotNull(eio, "EnderIO@" + meta);
+            assertTrue(eio.isEligibleForNativeCapture());
+            assertEquals(0, eio.expectedRenderPass());
+            assertEquals(1.52f, eio.profile().surface().refractiveIndex());
+            assertTrue(eio.profile().isClearDiffuseOverlay());
+            eligibleCount++;
+        }
+
+        // BartWorks BW_TieredGlass@0..10 (11) & BW_ExtraGlass@0..5 (6)
+        for (int meta = 0; meta <= 10; meta++) {
+            assertTrue(registry.resolve("bartworks:BW_TieredGlass", meta).isEligibleForNativeCapture());
+            eligibleCount++;
+        }
+        for (int meta = 0; meta <= 5; meta++) {
+            assertTrue(registry.resolve("bartworks:BW_ExtraGlass", meta).isEligibleForNativeCapture());
+            eligibleCount++;
+        }
+
+        // GregTech gt.blockglass1@0..5, 7..10 (10) + meta 6 grate excluded
+        for (int meta = 0; meta <= 10; meta++) {
+            var match = registry.resolve("gregtech:gt.blockglass1", meta);
+            if (meta == 6) {
+                assertFalse(match.isEligibleForNativeCapture());
+            } else {
+                assertTrue(match.isEligibleForNativeCapture(), "gt.blockglass1@" + meta);
+                assertEquals(1, match.expectedRenderPass());
+                eligibleCount++;
+            }
+        }
+        // Nanochip glass (meta 8) has rgb=(0,0,0) interior -> must use diffuseLayer without atlas transmittance.
+        assertTrue(registry.resolve("gregtech:gt.blockglass1", 8).profile().isClearDiffuseOverlay());
+
+        // GregTech gt.blocktintedglass@0..15 (16)
+        for (int meta = 0; meta < 16; meta++) {
+            assertTrue(registry.resolve("gregtech:gt.blocktintedglass", meta).isEligibleForNativeCapture());
+            eligibleCount++;
+        }
+
+        // AE2 Quartz Glass & Vibrant Quartz Glass (2, Pass 0)
+        for (String ae2 : new String[]{"appliedenergistics2:tile.BlockQuartzGlass", "appliedenergistics2:tile.BlockQuartzLamp"}) {
+            var match = registry.resolve(ae2, 0);
+            assertNotNull(match);
+            assertTrue(match.isEligibleForNativeCapture());
+            assertEquals(0, match.expectedRenderPass());
+            assertEquals(TranslucentMaterialProfile.QUARTZ_GLASS_IOR, match.profile().surface().refractiveIndex());
+            assertTrue(match.profile().isClearDiffuseOverlay());
+            eligibleCount++;
+        }
+
+        // GoodGenerator, BloodArsenal, Botania (3), Thaumcraft@2, TecTech (2) -> 8 Pass-1 glasses
+        for (String pass1 : new String[]{
+                "GoodGenerator:antimatterContainmentCasing",
+                "BloodArsenal:blood_stained_glass",
+                "Botania:manaGlass",
+                "Botania:elfGlass",
+                "Botania:bifrostPerm",
+                "tectech:tile.quantumGlass",
+                "tectech:tile.spatiallyTranscendentGravitationalLens"
+        }) {
+            var match = registry.resolve(pass1, 0);
+            assertNotNull(match, pass1);
+            assertTrue(match.isEligibleForNativeCapture(), pass1);
+            assertEquals(1, match.expectedRenderPass(), pass1);
+            eligibleCount++;
+        }
+        assertTrue(registry.resolve("GoodGenerator:antimatterContainmentCasing", 0).profile().isClearDiffuseOverlay());
+        assertTrue(registry.resolve("Thaumcraft:blockCosmeticOpaque", 2).isEligibleForNativeCapture());
+        assertEquals(1, registry.resolve("Thaumcraft:blockCosmeticOpaque", 2).expectedRenderPass());
+        assertNull(registry.resolve("Thaumcraft:blockCosmeticOpaque", 0));
+        assertNull(registry.resolve("Thaumcraft:blockCosmeticOpaque", 1));
+        eligibleCount++;
+
+        assertEquals(60, eligibleCount, "All 60 unique GlassTier blocks (NEI 0~61) must be natively mapped");
     }
 
     @Test

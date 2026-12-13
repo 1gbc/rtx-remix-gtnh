@@ -23,11 +23,53 @@ public final class TerrainOptics {
     static final String BW_TIERED_GLASS = "bartworks:BW_TieredGlass";
     static final String BW_EXTRA_GLASS = "bartworks:BW_ExtraGlass";
     static final String GT_GLASS1 = "gregtech:gt.blockglass1";
+    static final String GT_TINTED_GLASS = "gregtech:gt.blocktintedglass";
+    static final String GG_ANTIMATTER_GLASS = "GoodGenerator:antimatterContainmentCasing";
+    static final String BLOOD_STAINED_GLASS = "BloodArsenal:blood_stained_glass";
+    static final String BOTANIA_MANA_GLASS = "Botania:manaGlass";
+    static final String BOTANIA_ELF_GLASS = "Botania:elfGlass";
+    static final String BOTANIA_BIFROST_GLASS = "Botania:bifrostPerm";
+    static final String THAUMCRAFT_COSMETIC_OPAQUE = "Thaumcraft:blockCosmeticOpaque";
+    static final String TECTECH_QUANTUM_GLASS = "tectech:tile.quantumGlass";
+    static final String TECTECH_GODFORGE_GLASS = "tectech:tile.spatiallyTranscendentGravitationalLens";
+    static final String ENDERIO_FUSED_QUARTZ = "EnderIO:blockFusedQuartz";
+    static final String AE2_QUARTZ_GLASS = "appliedenergistics2:tile.BlockQuartzGlass";
+    static final String AE2_QUARTZ_LAMP = "appliedenergistics2:tile.BlockQuartzLamp";
     static final String FUTURE_GLASS = "GalaxySpace:futureglasses";
     static final String ZTONES_GLASS = "Ztones:tile.glaxx";
     static final String TINKERS_STAINED_GLASS = "TConstruct:GlassBlock.StainedClear";
     static final String TINKERS_STAINED_GLASS_PANE = "TConstruct:GlassPaneClearStained";
     static final String GT_MACHINES = "gregtech:gt.blockmachines";
+
+    record ModGlassBlocks(
+            Block gtTintedGlass,
+            Block ggAntimatterGlass,
+            Block bloodStainedGlass,
+            Block botaniaManaGlass,
+            Block botaniaElfGlass,
+            Block botaniaBifrostGlass,
+            Block thaumcraftCosmeticOpaque,
+            Block tectechQuantumGlass,
+            Block tectechGodforgeGlass,
+            Block enderioFusedQuartz,
+            Block ae2QuartzGlass,
+            Block ae2QuartzLamp) {
+        static ModGlassBlocks lookup() {
+            return new ModGlassBlocks(
+                    findBlock(GT_TINTED_GLASS),
+                    findBlock(GG_ANTIMATTER_GLASS),
+                    findBlock(BLOOD_STAINED_GLASS),
+                    findBlock(BOTANIA_MANA_GLASS),
+                    findBlock(BOTANIA_ELF_GLASS),
+                    findBlock(BOTANIA_BIFROST_GLASS),
+                    findBlock(THAUMCRAFT_COSMETIC_OPAQUE),
+                    findBlock(TECTECH_QUANTUM_GLASS),
+                    findBlock(TECTECH_GODFORGE_GLASS),
+                    findBlock(ENDERIO_FUSED_QUARTZ),
+                    findBlock(AE2_QUARTZ_GLASS),
+                    findBlock(AE2_QUARTZ_LAMP));
+        }
+    }
 
     private final TranslucentMaterialRegistry registry;
     private final Block ic2GlassBlock;
@@ -35,6 +77,18 @@ public final class TerrainOptics {
     private final Block bwTieredBlock;
     private final Block bwExtraBlock;
     private final Block gtGlass1Block;
+    private final Block gtTintedGlassBlock;
+    private final Block ggAntimatterGlassBlock;
+    private final Block bloodStainedGlassBlock;
+    private final Block botaniaManaGlassBlock;
+    private final Block botaniaElfGlassBlock;
+    private final Block botaniaBifrostGlassBlock;
+    private final Block thaumcraftCosmeticOpaqueBlock;
+    private final Block tectechQuantumGlassBlock;
+    private final Block tectechGodforgeGlassBlock;
+    private final Block enderioFusedQuartzBlock;
+    private final Block ae2QuartzGlassBlock;
+    private final Block ae2QuartzLampBlock;
     private final Block futureGlassBlock;
     private final Block ztonesGlassBlock;
     private final Block tinkersStainedGlassBlock;
@@ -48,6 +102,16 @@ public final class TerrainOptics {
     private final boolean pane;
     private final boolean ic2ReinforcedGlass;
     private final boolean ice;
+    private final boolean ggAntimatterGlass;
+    private final boolean bloodStainedGlass;
+    private final boolean botaniaManaGlass;
+    private final boolean botaniaElfGlass;
+    private final boolean botaniaBifrostGlass;
+    private final boolean thaumcraftWardedGlass;
+    private final boolean tectechQuantumGlass;
+    private final boolean tectechGodforgeGlass;
+    private final boolean ae2QuartzGlass;
+    private final boolean ae2QuartzLamp;
     private final boolean[] water = new boolean[16];
     private final boolean[] flowingWater = new boolean[16];
     private final boolean[] stainedGlass = new boolean[16];
@@ -55,6 +119,8 @@ public final class TerrainOptics {
     private final Layer[] bwTieredGlass = new Layer[16];
     private final Layer[] bwExtraGlass = new Layer[16];
     private final Layer[] gtGlass1 = new Layer[16];
+    private final Layer[] gtTintedGlass = new Layer[16];
+    private final Layer[] enderioFusedQuartz = new Layer[16];
     private final Layer[] futureGlass = new Layer[16];
     private final Layer[] ztonesGlass = new Layer[16];
     private final Layer[] tinkersStainedGlass = new Layer[16];
@@ -85,12 +151,30 @@ public final class TerrainOptics {
 
     TerrainOptics(TranslucentMaterialRegistry registry, Block ic2GlassBlock, Block bwTieredBlock, Block bwExtraBlock,
             Block gtGlass1Block, Block oilBlock, Block waterBlock, Block flowingWaterBlock) {
+        this(registry, ic2GlassBlock, bwTieredBlock, bwExtraBlock, gtGlass1Block, ModGlassBlocks.lookup(),
+                oilBlock, waterBlock, flowingWaterBlock);
+    }
+
+    TerrainOptics(TranslucentMaterialRegistry registry, Block ic2GlassBlock, Block bwTieredBlock, Block bwExtraBlock,
+            Block gtGlass1Block, ModGlassBlocks modGlasses, Block oilBlock, Block waterBlock, Block flowingWaterBlock) {
         this.registry = registry;
         this.ic2GlassBlock = ic2GlassBlock;
         this.gtMachineBlock = findBlock(GT_MACHINES);
         this.bwTieredBlock = bwTieredBlock;
         this.bwExtraBlock = bwExtraBlock;
         this.gtGlass1Block = gtGlass1Block;
+        this.gtTintedGlassBlock = modGlasses.gtTintedGlass();
+        this.ggAntimatterGlassBlock = modGlasses.ggAntimatterGlass();
+        this.bloodStainedGlassBlock = modGlasses.bloodStainedGlass();
+        this.botaniaManaGlassBlock = modGlasses.botaniaManaGlass();
+        this.botaniaElfGlassBlock = modGlasses.botaniaElfGlass();
+        this.botaniaBifrostGlassBlock = modGlasses.botaniaBifrostGlass();
+        this.thaumcraftCosmeticOpaqueBlock = modGlasses.thaumcraftCosmeticOpaque();
+        this.tectechQuantumGlassBlock = modGlasses.tectechQuantumGlass();
+        this.tectechGodforgeGlassBlock = modGlasses.tectechGodforgeGlass();
+        this.enderioFusedQuartzBlock = modGlasses.enderioFusedQuartz();
+        this.ae2QuartzGlassBlock = modGlasses.ae2QuartzGlass();
+        this.ae2QuartzLampBlock = modGlasses.ae2QuartzLamp();
         this.futureGlassBlock = findBlock(FUTURE_GLASS);
         this.ztonesGlassBlock = findBlock(ZTONES_GLASS);
         this.tinkersStainedGlassBlock = findBlock(TINKERS_STAINED_GLASS);
@@ -106,6 +190,19 @@ public final class TerrainOptics {
         pane = supports("minecraft:glass_pane", 0, Layer.CLEAR_GLASS_PANE, GeometryKind.CONNECTED_PANE, 0);
         ic2ReinforcedGlass = supports(IC2_REINFORCED_GLASS, 0, Layer.IC2_REINFORCED_GLASS, GeometryKind.FULL_CUBE, 0);
         ice = supports("minecraft:ice", 0, Layer.ICE, GeometryKind.FULL_CUBE, 1);
+        ggAntimatterGlass = supports(GG_ANTIMATTER_GLASS, 0, Layer.GG_ANTIMATTER_GLASS, GeometryKind.FULL_CUBE, 1);
+        bloodStainedGlass = supports(BLOOD_STAINED_GLASS, 0, Layer.BLOOD_STAINED_GLASS, GeometryKind.FULL_CUBE, 1);
+        botaniaManaGlass = supports(BOTANIA_MANA_GLASS, 0, Layer.BOTANIA_MANA_GLASS, GeometryKind.FULL_CUBE, 1);
+        botaniaElfGlass = supports(BOTANIA_ELF_GLASS, 0, Layer.BOTANIA_ELF_GLASS, GeometryKind.FULL_CUBE, 1);
+        botaniaBifrostGlass = supports(BOTANIA_BIFROST_GLASS, 0, Layer.BOTANIA_BIFROST_GLASS, GeometryKind.FULL_CUBE, 1);
+        thaumcraftWardedGlass = supports(THAUMCRAFT_COSMETIC_OPAQUE, 2, Layer.THAUMCRAFT_WARDED_GLASS, GeometryKind.FULL_CUBE, 1);
+        tectechQuantumGlass = supports(TECTECH_QUANTUM_GLASS, 0, Layer.TECTECH_QUANTUM_GLASS, GeometryKind.FULL_CUBE, 1);
+        tectechGodforgeGlass = supports(TECTECH_GODFORGE_GLASS, 0, Layer.TECTECH_GODFORGE_GLASS, GeometryKind.FULL_CUBE, 1);
+        boolean ae2GlassOk = supports(AE2_QUARTZ_GLASS, 0, Layer.AE2_QUARTZ_GLASS, GeometryKind.FULL_CUBE, 0);
+        boolean ae2LampOk = supports(AE2_QUARTZ_LAMP, 0, Layer.AE2_QUARTZ_LAMP, GeometryKind.FULL_CUBE, 0);
+        // BlockQuartzGlass and BlockQuartzLamp cull shared faces against each other, so enable only as a pair.
+        ae2QuartzGlass = ae2GlassOk && ae2LampOk;
+        ae2QuartzLamp = ae2GlassOk && ae2LampOk;
         for (int meta = 0; meta < stainedGlass.length; meta++) {
             stainedGlass[meta] = supports("minecraft:stained_glass", meta, Layer.STAINED_GLASS, GeometryKind.FULL_CUBE, 1);
             stainedPanes[meta] = supports("minecraft:stained_glass_pane", meta, Layer.STAINED_GLASS_PANE, GeometryKind.CONNECTED_PANE, 1);
@@ -133,16 +230,45 @@ public final class TerrainOptics {
             } else if (supports(BW_EXTRA_GLASS, meta, Layer.BW_TRANSPARENT_BOROSILICATE_GLASS, GeometryKind.FULL_CUBE, 1)) {
                 bwExtraGlass[meta] = Layer.BW_TRANSPARENT_BOROSILICATE_GLASS;
             }
+            if (supports(GT_TINTED_GLASS, meta, Layer.GT_TINTED_INDUSTRIAL_GLASS, GeometryKind.FULL_CUBE, 1)) {
+                gtTintedGlass[meta] = Layer.GT_TINTED_INDUSTRIAL_GLASS;
+            } else if (supports(GT_TINTED_GLASS, meta, Layer.GT_TINTED_INDUSTRIAL_GLASS_BLACK, GeometryKind.FULL_CUBE, 1)) {
+                gtTintedGlass[meta] = Layer.GT_TINTED_INDUSTRIAL_GLASS_BLACK;
+            }
+            if (meta < 6) {
+                if (supports(ENDERIO_FUSED_QUARTZ, meta, Layer.ENDERIO_QUARTZ_GLASS, GeometryKind.FULL_CUBE, 0)) {
+                    enderioFusedQuartz[meta] = Layer.ENDERIO_QUARTZ_GLASS;
+                } else if (supports(ENDERIO_FUSED_QUARTZ, meta, Layer.ENDERIO_ENLIGHTENED_GLASS, GeometryKind.FULL_CUBE, 0)) {
+                    enderioFusedQuartz[meta] = Layer.ENDERIO_ENLIGHTENED_GLASS;
+                } else if (supports(ENDERIO_FUSED_QUARTZ, meta, Layer.ENDERIO_DARK_GLASS, GeometryKind.FULL_CUBE, 0)) {
+                    enderioFusedQuartz[meta] = Layer.ENDERIO_DARK_GLASS;
+                }
+            }
         }
-        if (supports(GT_GLASS1, 7, Layer.GT_EXOFOUNDRY_GLASS, GeometryKind.FULL_CUBE, 1)) {
-            gtGlass1[7] = Layer.GT_EXOFOUNDRY_GLASS;
-        }
+        initGtGlass1(0, Layer.GT_CHEMICAL_GLASS);
+        initGtGlass1(1, Layer.GT_UV_GLASS);
+        initGtGlass1(2, Layer.GT_INFINITY_GLASS);
+        initGtGlass1(3, Layer.GT_QUARK_GLASS);
+        initGtGlass1(4, Layer.GT_HAWKING_GLASS);
+        initGtGlass1(5, Layer.GT_NANITE_SHIELDING_GLASS);
+        // Meta 6 is Spinmatron_Chamber_Grate (CUTOUT) and stays null.
+        initGtGlass1(7, Layer.GT_EXOFOUNDRY_GLASS);
+        initGtGlass1(8, Layer.GT_NANOCHIP_GLASS);
+        initGtGlass1(9, Layer.GT_BEC_GLASS);
+        initGtGlass1(10, Layer.GT_REINFORCED_GLASS);
         requireCompleteCullFamily(bwTieredGlass, 11);
         requireCompleteCullFamily(bwExtraGlass, 6);
+        requireCompleteCullFamily(enderioFusedQuartz, 6);
         requireCompleteCullFamily(futureGlass, 16);
         requireCompleteCullFamily(ztonesGlass, 16);
         requireCompleteCullFamily(tinkersStainedGlass, 16);
         requireCompleteCullFamily(tinkersStainedPanes, 16);
+    }
+
+    private void initGtGlass1(int meta, Layer layer) {
+        if (supports(GT_GLASS1, meta, layer, GeometryKind.FULL_CUBE, 1)) {
+            gtGlass1[meta] = layer;
+        }
     }
 
     private Map<Block, ChiselVariants> loadChiselGlass() {
@@ -205,6 +331,18 @@ public final class TerrainOptics {
     Block bwTieredBlock() { return bwTieredBlock; }
     Block bwExtraBlock() { return bwExtraBlock; }
     Block gtGlass1Block() { return gtGlass1Block; }
+    Block gtTintedGlassBlock() { return gtTintedGlassBlock; }
+    Block ggAntimatterGlassBlock() { return ggAntimatterGlassBlock; }
+    Block bloodStainedGlassBlock() { return bloodStainedGlassBlock; }
+    Block botaniaManaGlassBlock() { return botaniaManaGlassBlock; }
+    Block botaniaElfGlassBlock() { return botaniaElfGlassBlock; }
+    Block botaniaBifrostGlassBlock() { return botaniaBifrostGlassBlock; }
+    Block thaumcraftCosmeticOpaqueBlock() { return thaumcraftCosmeticOpaqueBlock; }
+    Block tectechQuantumGlassBlock() { return tectechQuantumGlassBlock; }
+    Block tectechGodforgeGlassBlock() { return tectechGodforgeGlassBlock; }
+    Block enderioFusedQuartzBlock() { return enderioFusedQuartzBlock; }
+    Block ae2QuartzGlassBlock() { return ae2QuartzGlassBlock; }
+    Block ae2QuartzLampBlock() { return ae2QuartzLampBlock; }
     Block futureGlassBlock() { return futureGlassBlock; }
     Block ztonesGlassBlock() { return ztonesGlassBlock; }
     Block tinkersStainedGlassBlock() { return tinkersStainedGlassBlock; }
@@ -331,6 +469,23 @@ public final class TerrainOptics {
         if (block == bwTieredBlock) return bwTieredGlass[m];
         if (block == bwExtraBlock) return bwExtraGlass[m];
         if (block == gtGlass1Block) return gtGlass1[m];
+        if (block == gtTintedGlassBlock) return gtTintedGlass[m];
+        if (block == ggAntimatterGlassBlock) return m == 0 && ggAntimatterGlass ? Layer.GG_ANTIMATTER_GLASS : null;
+        if (block == bloodStainedGlassBlock) return bloodStainedGlass ? Layer.BLOOD_STAINED_GLASS : null;
+        if (block == botaniaManaGlassBlock) return botaniaManaGlass ? Layer.BOTANIA_MANA_GLASS : null;
+        if (block == botaniaElfGlassBlock) return botaniaElfGlass ? Layer.BOTANIA_ELF_GLASS : null;
+        if (block == botaniaBifrostGlassBlock) return botaniaBifrostGlass ? Layer.BOTANIA_BIFROST_GLASS : null;
+        if (block == thaumcraftCosmeticOpaqueBlock) {
+            return m == 2 && thaumcraftWardedGlass ? Layer.THAUMCRAFT_WARDED_GLASS : null;
+        }
+        if (block == tectechQuantumGlassBlock) return tectechQuantumGlass ? Layer.TECTECH_QUANTUM_GLASS : null;
+        if (block == tectechGodforgeGlassBlock) return tectechGodforgeGlass ? Layer.TECTECH_GODFORGE_GLASS : null;
+        if (block == enderioFusedQuartzBlock) {
+            if (m >= 6) return null;
+            return enderioFusedQuartz[m] != null ? enderioFusedQuartz[m] : Layer.HOST_CUTOUT;
+        }
+        if (block == ae2QuartzGlassBlock) return ae2QuartzGlass ? Layer.AE2_QUARTZ_GLASS : Layer.HOST_CUTOUT;
+        if (block == ae2QuartzLampBlock) return ae2QuartzLamp ? Layer.AE2_QUARTZ_LAMP : Layer.HOST_CUTOUT;
         if (block == futureGlassBlock) return futureGlass[m];
         if (block == ztonesGlassBlock) return ztonesGlass[m];
         if (block == tinkersStainedGlassBlock) return tinkersStainedGlass[m];

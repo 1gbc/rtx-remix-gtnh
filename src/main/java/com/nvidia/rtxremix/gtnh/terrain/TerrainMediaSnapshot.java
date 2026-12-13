@@ -21,6 +21,7 @@ final class TerrainMediaSnapshot {
     private static final int CHISEL_GLASS_START = 90;
     private static final int ZTONES_GLASS_START = 170;
     private static final int CHISEL_PANE_START = 186;
+    private static final int GT_TINTED_GLASS_START = 212;
     private final TerrainSection section;
     private final byte[] media = new byte[BYTE_COUNT];
 
@@ -98,6 +99,29 @@ final class TerrainMediaSnapshot {
                     CHISEL_FORESTRY_GLASS -> CHISEL_GLASS_START + 16 * ChiselGlass.STYLES.indexOf(layer) + (meta & 15);
             case CHISEL_STAINED_GLASS_PANE -> CHISEL_PANE_START + (meta & 15);
             case GT_EXOFOUNDRY_GLASS -> 202;
+            case GT_CHEMICAL_GLASS -> 203;
+            case GT_UV_GLASS -> 204;
+            case GT_INFINITY_GLASS -> 205;
+            case GT_QUARK_GLASS -> 206;
+            case GT_HAWKING_GLASS -> 207;
+            case GT_NANITE_SHIELDING_GLASS -> 208;
+            case GT_NANOCHIP_GLASS -> 209;
+            case GT_BEC_GLASS -> 210;
+            case GT_REINFORCED_GLASS -> 211;
+            case GT_TINTED_INDUSTRIAL_GLASS -> GT_TINTED_GLASS_START + (meta & 15);
+            case GT_TINTED_INDUSTRIAL_GLASS_BLACK -> 239;
+            case GG_ANTIMATTER_GLASS -> 228;
+            case BLOOD_STAINED_GLASS -> 229;
+            case BOTANIA_MANA_GLASS -> 230;
+            case BOTANIA_ELF_GLASS -> 231;
+            case BOTANIA_BIFROST_GLASS -> 232;
+            case THAUMCRAFT_WARDED_GLASS -> 233;
+            case TECTECH_QUANTUM_GLASS -> 234;
+            case TECTECH_GODFORGE_GLASS -> 235;
+            // EnderIO BlockFusedQuartz culls across {0,2,4} (quartz) and across {1,3,5} (clear glass).
+            case ENDERIO_QUARTZ_GLASS, ENDERIO_ENLIGHTENED_GLASS, ENDERIO_DARK_GLASS -> (meta & 1) == 0 ? 236 : 237;
+            // AE2 BlockQuartzGlass and BlockQuartzLamp cull shared faces against each other.
+            case AE2_QUARTZ_GLASS, AE2_QUARTZ_LAMP -> 238;
             default -> TranslucentMediaBoundary.NO_MEDIUM;
         };
     }

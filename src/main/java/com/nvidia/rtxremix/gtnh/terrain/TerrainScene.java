@@ -647,9 +647,14 @@ public final class TerrainScene {
             count = StainedGlassPaneFaces.removeOverlappingCaps(vertices);
         }
         if (layer == Layer.BUILDCRAFT_OIL) count = TerrainFaceLayers.retainOutwardFluidFaces(vertices, count);
+        if (layer.isDoubleSidedGlass()) count = TerrainFaceLayers.retainOutwardCubeFaces(vertices, count);
         if ((group == DrawGroup.GLASS || group == DrawGroup.CLEAR_VOLUME) && source.media() != null) {
             if (layer == Layer.STAINED_GLASS) source.media().separateStainedGlass(vertices, count);
             else source.media().separate(vertices, count);
+        }
+        if (group == DrawGroup.CLEAR_VOLUME && layer.isInsetClearGlass()) {
+            TerrainFaceLayers.insetFlushCubeFaces(vertices, count,
+                    com.nvidia.rtxremix.core.TranslucentMediaBoundary.MEDIA_GAP);
         }
         if (layer == Layer.MACHINE || layer == Layer.GRASS_BLOCK) {
             count = TerrainFaceLayers.removeIdenticalQuads(vertices, count);
@@ -784,7 +789,31 @@ public final class TerrainScene {
         BW_HIGH_TIER_BOROSILICATE_GLASS("gtnh:bw_high_tier_borosilicate_glass"),
         BW_EXTRA_BOROSILICATE_GLASS("gtnh:bw_borosilicate_glass"),
         BW_TRANSPARENT_BOROSILICATE_GLASS("gtnh:bw_transparent_borosilicate_glass"),
+        GT_CHEMICAL_GLASS("gtnh:gt_chemical_glass"),
+        GT_UV_GLASS("gtnh:gt_uv_glass"),
+        GT_INFINITY_GLASS("gtnh:gt_exotic_glass"),
+        GT_QUARK_GLASS("gtnh:gt_quark_glass"),
+        GT_HAWKING_GLASS("gtnh:gt_hawking_glass"),
+        GT_NANITE_SHIELDING_GLASS("gtnh:gt_nanite_shielding_glass"),
         GT_EXOFOUNDRY_GLASS("gtnh:gt_exofoundry_glass"),
+        GT_NANOCHIP_GLASS("gtnh:gt_nanochip_glass"),
+        GT_BEC_GLASS("gtnh:gt_bec_glass"),
+        GT_REINFORCED_GLASS("gtnh:gt_reinforced_glass"),
+        GT_TINTED_INDUSTRIAL_GLASS("gtnh:gt_tinted_industrial_glass"),
+        GT_TINTED_INDUSTRIAL_GLASS_BLACK("gtnh:gt_tinted_industrial_glass_black"),
+        GG_ANTIMATTER_GLASS("gtnh:gg_antimatter_glass"),
+        BLOOD_STAINED_GLASS("gtnh:blood_stained_glass"),
+        BOTANIA_MANA_GLASS("gtnh:botania_mana_glass"),
+        BOTANIA_ELF_GLASS("gtnh:botania_elf_glass"),
+        BOTANIA_BIFROST_GLASS("gtnh:botania_bifrost_glass"),
+        THAUMCRAFT_WARDED_GLASS("gtnh:thaumcraft_warded_glass"),
+        TECTECH_QUANTUM_GLASS("gtnh:tectech_quantum_glass"),
+        TECTECH_GODFORGE_GLASS("gtnh:tectech_godforge_glass"),
+        ENDERIO_QUARTZ_GLASS("gtnh:enderio_fused_quartz"),
+        ENDERIO_ENLIGHTENED_GLASS("gtnh:enderio_enlightened_glass"),
+        ENDERIO_DARK_GLASS("gtnh:enderio_dark_glass"),
+        AE2_QUARTZ_GLASS("gtnh:ae2_quartz_glass"),
+        AE2_QUARTZ_LAMP("gtnh:ae2_quartz_lamp"),
         FUTURE_GLASS("gtnh:future_glass"), TINKERS_STAINED_GLASS("gtnh:tinkers_stained_glass"),
         ZTONES_GLASS("gtnh:ztones_glass"),
         TINKERS_STAINED_GLASS_PANE("gtnh:tinkers_stained_glass_pane"),
@@ -804,19 +833,43 @@ public final class TerrainScene {
 
         public boolean isWater() { return this == WATER || this == WATER_COLD || this == WATER_SWAMP; }
         public boolean isGlass() {
-            return this == STAINED_GLASS || this == STAINED_GLASS_PANE || this == ICE
-                    || this == BW_BOROSILICATE_GLASS || this == BW_HIGH_TIER_BOROSILICATE_GLASS
-                    || this == BW_EXTRA_BOROSILICATE_GLASS || this == BW_TRANSPARENT_BOROSILICATE_GLASS
-                    || this == GT_EXOFOUNDRY_GLASS
-                    || isTexturedStainedGlass();
+            return switch (this) {
+                case STAINED_GLASS, STAINED_GLASS_PANE, ICE,
+                        BW_BOROSILICATE_GLASS, BW_HIGH_TIER_BOROSILICATE_GLASS,
+                        BW_EXTRA_BOROSILICATE_GLASS, BW_TRANSPARENT_BOROSILICATE_GLASS,
+                        GT_CHEMICAL_GLASS, GT_UV_GLASS, GT_INFINITY_GLASS, GT_QUARK_GLASS,
+                        GT_HAWKING_GLASS, GT_NANITE_SHIELDING_GLASS, GT_EXOFOUNDRY_GLASS,
+                        GT_NANOCHIP_GLASS, GT_BEC_GLASS, GT_REINFORCED_GLASS,
+                        GT_TINTED_INDUSTRIAL_GLASS, GT_TINTED_INDUSTRIAL_GLASS_BLACK,
+                        GG_ANTIMATTER_GLASS, BLOOD_STAINED_GLASS,
+                        BOTANIA_MANA_GLASS, BOTANIA_ELF_GLASS, BOTANIA_BIFROST_GLASS,
+                        THAUMCRAFT_WARDED_GLASS, TECTECH_QUANTUM_GLASS, TECTECH_GODFORGE_GLASS -> true;
+                default -> isTexturedStainedGlass();
+            };
         }
         public boolean isClearGlass() {
-            return this == CLEAR_GLASS || this == CLEAR_GLASS_PANE || this == IC2_REINFORCED_GLASS;
+            return switch (this) {
+                case CLEAR_GLASS, CLEAR_GLASS_PANE, IC2_REINFORCED_GLASS,
+                        ENDERIO_QUARTZ_GLASS, ENDERIO_ENLIGHTENED_GLASS, ENDERIO_DARK_GLASS,
+                        AE2_QUARTZ_GLASS, AE2_QUARTZ_LAMP -> true;
+                default -> false;
+            };
         }
         public boolean isIndustrialGlass() {
-            return this == IC2_REINFORCED_GLASS || this == BW_BOROSILICATE_GLASS
-                    || this == BW_HIGH_TIER_BOROSILICATE_GLASS || this == BW_EXTRA_BOROSILICATE_GLASS
-                    || this == BW_TRANSPARENT_BOROSILICATE_GLASS || this == GT_EXOFOUNDRY_GLASS;
+            return switch (this) {
+                case IC2_REINFORCED_GLASS, BW_BOROSILICATE_GLASS, BW_HIGH_TIER_BOROSILICATE_GLASS,
+                        BW_EXTRA_BOROSILICATE_GLASS, BW_TRANSPARENT_BOROSILICATE_GLASS,
+                        GT_CHEMICAL_GLASS, GT_UV_GLASS, GT_INFINITY_GLASS, GT_QUARK_GLASS,
+                        GT_HAWKING_GLASS, GT_NANITE_SHIELDING_GLASS, GT_EXOFOUNDRY_GLASS,
+                        GT_NANOCHIP_GLASS, GT_BEC_GLASS, GT_REINFORCED_GLASS,
+                        GT_TINTED_INDUSTRIAL_GLASS, GT_TINTED_INDUSTRIAL_GLASS_BLACK,
+                        GG_ANTIMATTER_GLASS, BLOOD_STAINED_GLASS,
+                        BOTANIA_MANA_GLASS, BOTANIA_ELF_GLASS, BOTANIA_BIFROST_GLASS,
+                        THAUMCRAFT_WARDED_GLASS, TECTECH_QUANTUM_GLASS, TECTECH_GODFORGE_GLASS,
+                        ENDERIO_QUARTZ_GLASS, ENDERIO_ENLIGHTENED_GLASS, ENDERIO_DARK_GLASS,
+                        AE2_QUARTZ_GLASS, AE2_QUARTZ_LAMP -> true;
+                default -> false;
+            };
         }
         public boolean isTexturedStainedGlass() {
             return this == FUTURE_GLASS || this == TINKERS_STAINED_GLASS || this == TINKERS_STAINED_GLASS_PANE
@@ -829,7 +882,27 @@ public final class TerrainScene {
                 default -> false;
             };
         }
-        public boolean isCustomPassOneGlass() { return this == TINKERS_STAINED_GLASS_PANE || isChiselGlass(); }
+        public boolean isCustomPassOneGlass() {
+            return switch (this) {
+                case TINKERS_STAINED_GLASS_PANE,
+                        GT_CHEMICAL_GLASS, GT_UV_GLASS, GT_INFINITY_GLASS, GT_QUARK_GLASS,
+                        GT_HAWKING_GLASS, GT_NANITE_SHIELDING_GLASS, GT_EXOFOUNDRY_GLASS,
+                        GT_NANOCHIP_GLASS, GT_BEC_GLASS, GT_REINFORCED_GLASS,
+                        GT_TINTED_INDUSTRIAL_GLASS, GT_TINTED_INDUSTRIAL_GLASS_BLACK,
+                        THAUMCRAFT_WARDED_GLASS, TECTECH_QUANTUM_GLASS, TECTECH_GODFORGE_GLASS -> true;
+                default -> isChiselGlass();
+            };
+        }
+        public boolean isCustomPassZeroGlass() {
+            return this == ENDERIO_QUARTZ_GLASS || this == ENDERIO_ENLIGHTENED_GLASS
+                    || this == ENDERIO_DARK_GLASS || this == AE2_QUARTZ_GLASS || this == AE2_QUARTZ_LAMP;
+        }
+        public boolean isDoubleSidedGlass() {
+            return this == TECTECH_QUANTUM_GLASS || this == TECTECH_GODFORGE_GLASS;
+        }
+        public boolean isInsetClearGlass() {
+            return this == AE2_QUARTZ_GLASS || this == AE2_QUARTZ_LAMP;
+        }
         boolean usesVolumePass() { return isGlass() || this == BUILDCRAFT_OIL; }
 
         public boolean isTranslucent() { return isWater() || usesVolumePass() || this == TRANSLUCENT_FALLBACK; }

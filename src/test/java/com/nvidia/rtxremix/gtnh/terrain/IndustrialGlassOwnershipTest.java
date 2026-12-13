@@ -134,7 +134,7 @@ class IndustrialGlassOwnershipTest {
         assertEquals(0L, info.translucentExt.transmittanceTexture);
         assertEquals(1, info.translucentExt.useDiffuseLayer);
 
-        // GregTech meta 6 grate and meta 10 dynamic-overlay block remain excluded host controls.
+        // GregTech meta 6 grate stays excluded; meta 10 reinforced glass is now natively wired when gtGlass1 is bound.
         assertNull(optics.glassLayer(gtGlass1, 6));
         assertNull(optics.glassLayer(gtGlass1, 10));
     }
@@ -409,7 +409,7 @@ class IndustrialGlassOwnershipTest {
         assertEquals(Layer.GT_EXOFOUNDRY_GLASS, exoOptics.glassLayer(gtGlass1, 7));
         assertTrue(exoOptics.usesDiffuseLayer(Layer.GT_EXOFOUNDRY_GLASS));
         assertNull(exoOptics.glassLayer(gtGlass1, 6));
-        assertNull(exoOptics.glassLayer(gtGlass1, 10));
+        assertEquals(Layer.GT_REINFORCED_GLASS, exoOptics.glassLayer(gtGlass1, 10));
         int[] gt7Ints = forgeFullCubeInts(7, 2, 4, GT_META10_REINFORCED);
         var gt7Sprites = new SpriteBounds[16];
         gt7Sprites[6] = GT_META6_GRATE;
@@ -422,6 +422,15 @@ class IndustrialGlassOwnershipTest {
         assertEquals(Layer.GT_EXOFOUNDRY_GLASS, forgeExo.layer());
         assertTrue(forgeExo.restoreAlbedo());
         assertEquals(202, TerrainMediaSnapshot.mediumFor(gtGlass1, 7, exoOptics, true));
+        // Dynamic RenderOverlay quad on gt.blockglass1@10 still atomically falls back to host.
+        int[] gt10OverlayInts = new int[gt10Ints.length + 32];
+        System.arraycopy(gt10Ints, 0, gt10OverlayInts, 0, gt10Ints.length);
+        var overlayBuf = ByteBuffer.allocate(4 * TerrainVertexFormat.FORGE.stride).order(ByteOrder.LITTLE_ENDIAN);
+        putZQuad(overlayBuf, TerrainVertexFormat.FORGE, 8f, 9f, 1f, 2f, 5f, true, GT_META10_OVERLAY);
+        overlayBuf.flip();
+        overlayBuf.asIntBuffer().get(gt10OverlayInts, gt10Ints.length, 32);
+        assertEquals(ForgeGlassCapture.Status.HOST_FALLBACK, ForgeGlassCapture.classifyPass1(
+                exoOptics, true, false, gtGlass1, 10, gt10OverlayInts, 0, gt10OverlayInts.length, FORGE_QUADS, true).status());
 
         // Every tier in a family culls its shared face, so opting out one tier keeps that family in the host.
         var optOutHv = new TerrainOptics(
@@ -520,7 +529,7 @@ class IndustrialGlassOwnershipTest {
             }
         }
 
-        // 3. Adjacent to GregTech meta 6 / meta 10 host fallback -> NO_MEDIUM -> BartWorks exterior face stays flush!
+        // 3. Adjacent to GregTech meta 6 host fallback -> NO_MEDIUM -> BartWorks exterior face stays flush!
         TranslucentMediaBoundary.MediumAt nextToGtFallback = (x, y, z) ->
                 y == 0 && z == 0 ? (x == -1 ? bwTier0 : x == 0 ? gt10Med : 0) : 0;
         var westFallbackSnap = TerrainMediaSnapshot.capture(section(-16), nextToGtFallback);
@@ -529,6 +538,153 @@ class IndustrialGlassOwnershipTest {
             westFallbackSnap.separate(westFace, 4);
             assertEquals(16f, westFace.getFloat(0), 1e-5f, "Exterior face bordering GT fallback must stay flush: " + format);
         }
+    }
+
+    @Test
+    void capturesAllSixtyGlassChannelFamiliesWithMediaBoundariesAndGeometrySanitizers() throws IOException {
+        var gtGlass1Sprites = new SpriteBounds[11];
+        for (int i = 0; i < gtGlass1Sprites.length; i++) gtGlass1Sprites[i] = bwTierSprite(i);
+        var gtTintedSprites = new SpriteBounds[16];
+        for (int i = 0; i < 16; i++) gtTintedSprites[i] = new SpriteBounds(i * 0.0625f, 0.125f, (i + 1) * 0.0625f, 0.1875f);
+        var eioSprites = new SpriteBounds[6];
+        for (int i = 0; i < 6; i++) eioSprites[i] = new SpriteBounds(i * 0.0625f, 0.625f, (i + 1) * 0.0625f, 0.6875f);
+
+        var gtGlass1 = new StubGlassBlock(gtGlass1Sprites);
+        var gtTinted = new StubGlassBlock(gtTintedSprites);
+        var ggAntimatter = new StubGlassBlock(bwExtraSprite(0));
+        var bloodGlass = new StubGlassBlock(bwExtraSprite(1));
+        var manaGlass = new StubGlassBlock(bwExtraSprite(2));
+        var elfGlass = new StubGlassBlock(bwExtraSprite(3));
+        var bifrostGlass = new StubGlassBlock(bwExtraSprite(4));
+        var tcCosmetic = new StubGlassBlock(UNKNOWN_UV, UNKNOWN_UV, bwExtraSprite(5));
+        var quantumGlass = new StubGlassBlock(IC2_STOCK);
+        var godforgeGlass = new StubGlassBlock(IC2_PACK);
+        var eioGlass = new StubGlassBlock(eioSprites);
+        var ae2Glass = new StubGlassBlock(GT_META10_REINFORCED);
+        var ae2Lamp = new StubGlassBlock(GT_META10_OVERLAY);
+
+        var modBlocks = new TerrainOptics.ModGlassBlocks(
+                gtTinted, ggAntimatter, bloodGlass, manaGlass, elfGlass, bifrostGlass,
+                tcCosmetic, quantumGlass, godforgeGlass, eioGlass, ae2Glass, ae2Lamp);
+        var optics = new TerrainOptics(TranslucentMaterialRegistry.defaults(), null, null, null,
+                gtGlass1, modBlocks, null, null, null);
+
+        // Verify all 10 gt.blockglass1 glass metas + meta 6 exclusion
+        assertEquals(Layer.GT_CHEMICAL_GLASS, optics.glassLayer(gtGlass1, 0));
+        assertEquals(Layer.GT_UV_GLASS, optics.glassLayer(gtGlass1, 1));
+        assertEquals(Layer.GT_INFINITY_GLASS, optics.glassLayer(gtGlass1, 2));
+        assertEquals(Layer.GT_QUARK_GLASS, optics.glassLayer(gtGlass1, 3));
+        assertEquals(Layer.GT_HAWKING_GLASS, optics.glassLayer(gtGlass1, 4));
+        assertEquals(Layer.GT_NANITE_SHIELDING_GLASS, optics.glassLayer(gtGlass1, 5));
+        assertNull(optics.glassLayer(gtGlass1, 6));
+        assertEquals(Layer.GT_EXOFOUNDRY_GLASS, optics.glassLayer(gtGlass1, 7));
+        assertEquals(Layer.GT_NANOCHIP_GLASS, optics.glassLayer(gtGlass1, 8));
+        assertEquals(Layer.GT_BEC_GLASS, optics.glassLayer(gtGlass1, 9));
+        assertEquals(Layer.GT_REINFORCED_GLASS, optics.glassLayer(gtGlass1, 10));
+
+        // Verify all 16 gt.blocktintedglass metas (meta 3 Black smoked, rest dyed with distinct medium IDs)
+        for (int dye = 0; dye < 16; dye++) {
+            assertEquals(dye == 3 ? Layer.GT_TINTED_INDUSTRIAL_GLASS_BLACK : Layer.GT_TINTED_INDUSTRIAL_GLASS,
+                    optics.glassLayer(gtTinted, dye));
+            int med = TerrainMediaSnapshot.mediumFor(gtTinted, dye, optics, true);
+            assertTrue(med >= 212 && med <= 239);
+        }
+        assertNotEquals(TerrainMediaSnapshot.mediumFor(gtTinted, 0, optics, true),
+                TerrainMediaSnapshot.mediumFor(gtTinted, 5, optics, true));
+
+        // Verify Thaumcraft metas 0/1 (Amber) stay excluded while meta 2 (Warded Glass) is captured
+        assertNull(optics.glassLayer(tcCosmetic, 0));
+        assertNull(optics.glassLayer(tcCosmetic, 1));
+        assertEquals(Layer.THAUMCRAFT_WARDED_GLASS, optics.glassLayer(tcCosmetic, 2));
+
+        // Verify EnderIO cull families: {0,2,4} share quartz medium 236, {1,3,5} share glass medium 237
+        assertEquals(Layer.ENDERIO_QUARTZ_GLASS, optics.glassLayer(eioGlass, 0));
+        assertEquals(Layer.ENDERIO_QUARTZ_GLASS, optics.glassLayer(eioGlass, 1));
+        assertEquals(Layer.ENDERIO_ENLIGHTENED_GLASS, optics.glassLayer(eioGlass, 2));
+        assertEquals(Layer.ENDERIO_ENLIGHTENED_GLASS, optics.glassLayer(eioGlass, 3));
+        assertEquals(Layer.ENDERIO_DARK_GLASS, optics.glassLayer(eioGlass, 4));
+        assertEquals(Layer.ENDERIO_DARK_GLASS, optics.glassLayer(eioGlass, 5));
+        assertEquals(TerrainMediaSnapshot.mediumFor(eioGlass, 0, optics, true),
+                TerrainMediaSnapshot.mediumFor(eioGlass, 4, optics, true));
+        assertEquals(TerrainMediaSnapshot.mediumFor(eioGlass, 1, optics, true),
+                TerrainMediaSnapshot.mediumFor(eioGlass, 5, optics, true));
+        assertNotEquals(TerrainMediaSnapshot.mediumFor(eioGlass, 0, optics, true),
+                TerrainMediaSnapshot.mediumFor(eioGlass, 1, optics, true));
+
+        // Verify AE2 Quartz Glass & Vibrant Quartz Glass share one watertight medium ID (238) and couple opt-out
+        assertEquals(Layer.AE2_QUARTZ_GLASS, optics.glassLayer(ae2Glass, 0));
+        assertEquals(Layer.AE2_QUARTZ_LAMP, optics.glassLayer(ae2Lamp, 0));
+        assertEquals(TerrainMediaSnapshot.mediumFor(ae2Glass, 0, optics, true),
+                TerrainMediaSnapshot.mediumFor(ae2Lamp, 0, optics, true));
+        var ae2HalfDisabled = new TerrainOptics(
+                TranslucentMaterialConfig.parse(new StringReader("rule.appliedenergistics2:tile.BlockQuartzLamp=host_raster\n")),
+                null, null, null, gtGlass1, modBlocks, null, null, null);
+        assertEquals(Layer.HOST_CUTOUT, ae2HalfDisabled.glassLayer(ae2Glass, 0));
+        assertEquals(Layer.HOST_CUTOUT, ae2HalfDisabled.glassLayer(ae2Lamp, 0));
+
+        // Verify EnderIO Pass-0 Celeritas capture (meta 0 clear, meta 4 dark, meta 2 painted -> HOST_CUTOUT)
+        for (var format : new TerrainVertexFormat[]{TerrainVertexFormat.COMPACT, TerrainVertexFormat.VANILLA_LIKE}) {
+            int quadBytes = 4 * format.stride;
+            var raw = ByteBuffer.allocate(3 * 6 * quadBytes).order(ByteOrder.LITTLE_ENDIAN);
+            putFullCube(raw, format, 1, 1, 1, eioSprites[0]);
+            putFullCube(raw, format, 2, 1, 1, eioSprites[4]);
+            // Painted EnderIO block at x=3 has an unknown painted frame quad -> whole block routes to HOST_CUTOUT.
+            putYQuad(raw, format, 3f, 4f, 1f, 1f, 2f, false, eioSprites[2]);
+            putYQuad(raw, format, 3f, 4f, 2f, 1f, 2f, true, eioSprites[2]);
+            putZQuad(raw, format, 3f, 4f, 1f, 2f, 1f, false, eioSprites[2]);
+            putZQuad(raw, format, 3f, 4f, 1f, 2f, 2f, true, eioSprites[2]);
+            putXQuad(raw, format, 3f, 1f, 2f, 1f, 2f, false, eioSprites[2]);
+            putXQuad(raw, format, 4f, 1f, 2f, 1f, 2f, true, UNKNOWN_UV);
+            raw.flip();
+
+            var surfaces = CeleritasTranslucentCapture.captureOpaque(
+                    new TerrainScene.RawSurface(format, Layer.CUTOUT, raw), optics, true,
+                    (x, y, z) -> (y == 1 && z == 1 && x >= 1 && x <= 3) ? eioGlass : null,
+                    (x, y, z) -> x == 1 ? 0 : x == 2 ? 4 : x == 3 ? 2 : 0, null);
+            assertEquals(List.of(Layer.ENDERIO_QUARTZ_GLASS, Layer.ENDERIO_DARK_GLASS, Layer.HOST_CUTOUT),
+                    surfaces.stream().map(TerrainScene.RawSurface::layer).toList(), "format=" + format);
+            assertEquals(6 * quadBytes, surfaces.get(0).vertices().remaining());
+            assertEquals(6 * quadBytes, surfaces.get(1).vertices().remaining());
+            assertEquals(6 * quadBytes, surfaces.get(2).vertices().remaining());
+        }
+
+        // Verify TecTech RenderDoubleSidedGlass: 6 outer faces + 6 inset 0.001/0.999 reversed inner faces ->
+        // captured cleanly and TerrainFaceLayers.retainOutwardCubeFaces strips all 6 inner faces!
+        int qBytes = 4 * TerrainVertexFormat.VANILLA_LIKE.stride;
+        var doubleSided = ByteBuffer.allocate(12 * qBytes).order(ByteOrder.LITTLE_ENDIAN);
+        putFullCube(doubleSided, TerrainVertexFormat.VANILLA_LIKE, 4, 2, 3, IC2_STOCK);
+        // 6 reversed inset inner faces at +0.001 / +0.999
+        putYQuad(doubleSided, TerrainVertexFormat.VANILLA_LIKE, 4f, 5f, 2.001f, 3f, 4f, true, IC2_STOCK);
+        putYQuad(doubleSided, TerrainVertexFormat.VANILLA_LIKE, 4f, 5f, 2.999f, 3f, 4f, false, IC2_STOCK);
+        putZQuad(doubleSided, TerrainVertexFormat.VANILLA_LIKE, 4f, 5f, 2f, 3f, 3.001f, true, IC2_STOCK);
+        putZQuad(doubleSided, TerrainVertexFormat.VANILLA_LIKE, 4f, 5f, 2f, 3f, 3.999f, false, IC2_STOCK);
+        putXQuad(doubleSided, TerrainVertexFormat.VANILLA_LIKE, 4.001f, 2f, 3f, 3f, 4f, true, IC2_STOCK);
+        putXQuad(doubleSided, TerrainVertexFormat.VANILLA_LIKE, 4.999f, 2f, 3f, 3f, 4f, false, IC2_STOCK);
+        doubleSided.flip();
+
+        var ttCaptured = CeleritasTranslucentCapture.capture(
+                new CeleritasTranslucentCapture.Input(TerrainVertexFormat.VANILLA_LIKE, doubleSided),
+                false, true, true, optics, null, null,
+                (x, y, z) -> (x == 4 && y == 2 && z == 3) ? quantumGlass : null,
+                (x, y, z) -> 0, (x, y, z) -> null);
+        assertEquals(List.of(Layer.TECTECH_QUANTUM_GLASS), ttCaptured.stream().map(TerrainScene.RawSurface::layer).toList());
+        assertEquals(12 * qBytes, ttCaptured.get(0).vertices().remaining());
+
+        var remixBuf = ByteBuffer.allocate(48 * HardcodedVertex.STRIDE).order(ByteOrder.nativeOrder());
+        TerrainVertexFormat.VANILLA_LIKE.transcode(ttCaptured.get(0).vertices(), remixBuf);
+        int retained = TerrainFaceLayers.retainOutwardCubeFaces(remixBuf, 48);
+        assertEquals(24, retained, "Must strip all 6 inset inner faces and keep exact 6 outer faces (24 verts)");
+
+        // Verify AE2 flush face inset nudges integer exterior faces inward by MEDIA_GAP without double-insetting
+        var ae2Cube = ByteBuffer.allocate(8 * HardcodedVertex.STRIDE).order(ByteOrder.nativeOrder());
+        var ae2Raw = ByteBuffer.allocate(2 * qBytes).order(ByteOrder.LITTLE_ENDIAN);
+        putXQuad(ae2Raw, TerrainVertexFormat.VANILLA_LIKE, 2f, 1f, 2f, 3f, 4f, false, GT_META10_REINFORCED);
+        putXQuad(ae2Raw, TerrainVertexFormat.VANILLA_LIKE, 3f - TranslucentMediaBoundary.MEDIA_GAP, 1f, 2f, 3f, 4f, true, GT_META10_REINFORCED);
+        ae2Raw.flip();
+        TerrainVertexFormat.VANILLA_LIKE.transcode(ae2Raw, ae2Cube);
+        TerrainFaceLayers.insetFlushCubeFaces(ae2Cube, 8, TranslucentMediaBoundary.MEDIA_GAP);
+        assertEquals(2f + TranslucentMediaBoundary.MEDIA_GAP, ae2Cube.getFloat(0), 1e-6f);
+        assertEquals(3f - TranslucentMediaBoundary.MEDIA_GAP, ae2Cube.getFloat(4 * HardcodedVertex.STRIDE), 1e-6f);
     }
 
     private static TerrainSection section(int x) {
