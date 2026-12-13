@@ -2145,7 +2145,11 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 () -> { if (godforge != null) godforge.releaseTextures(); },
                 () -> { if (worldEntities != null) worldEntities.releaseTextures(); });
     }
-    @Override public void resetTerrainState() { distantScene.reset(); terrain.resetHostState(); }
+    @Override public void resetTerrainState() {
+        distantScene.reset();
+        if (distantWaterMask != null) distantWaterMask.invalidateCache();
+        terrain.resetHostState();
+    }
     @Override public void releaseBlockAtlas() { terrain.releaseAtlas(); }
     @Override public void releaseWaterMaterials() {
         underwaterLook.clear();

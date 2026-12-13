@@ -87,6 +87,7 @@ final class RenderOwnershipProbe {
                 verifySharedOpaqueDepth(GL_DEPTH_COMPONENT24);
                 verifySharedOpaqueDepth(GL_DEPTH_COMPONENT32F);
                 verifyTranslucentMaskReuse();
+                verifyDistantWaterMaskReuse();
                 verifyShapeMaskReuse();
                 verifyBatchedShapeDepth();
                 verifyPartialTerrainColorOwnership();
@@ -120,6 +121,7 @@ final class RenderOwnershipProbe {
             GL.createCapabilities();
             verifyBatchedShapeDepth();
             verifyTranslucentMaskReuse();
+            verifyDistantWaterMaskReuse();
             GL11.glEnable(GL11.GL_ALPHA_TEST);
             GL11.glAlphaFunc(GL11.GL_GREATER, 0.1f);
             glEnable(GL_BLEND);
@@ -1688,6 +1690,85 @@ final class RenderOwnershipProbe {
             glDeleteBuffers(buffer);
         }
         System.out.println("PASS translucent mask reuse, geometry and camera invalidation, and current clear-glass depth");
+    }
+
+    private static void verifyDistantWaterMaskReuse() {
+        int buffer = glCreateBuffers();
+        // Horizontal water quad at y=63.87 covering negative world coordinates (-256..-64, -320..-128).
+        float[] triangles = {
+                0f, 63.87f, 0f, 192f, 63.87f, 0f, 192f, 63.87f, 192f,
+                0f, 63.87f, 0f, 192f, 63.87f, 192f, 0f, 63.87f, 192f
+        };
+        glNamedBufferStorage(buffer, triangles, 0);
+        try (var mask = new GeometryDepthMask()) {
+            var projection = new Matrix4f().perspective((float) Math.toRadians(70), 16f / 9f, 0.05f, 256f);
+            var view = new Matrix4f().lookAt(0f, 0f, 0f, -160f, -116f, -224f, 0f, 1f, 0f);
+            var camera = new SceneCamera();
+            camera.update(view, projection, 0.0, 180.0, 0.0);
+            camera.parameters().farPlane = 2048f;
+            var tileA = new TerrainScene.DepthGeometry(buffer, 6, -256, 0, -320);
+            var listA = List.of(tileA);
+
+            int first = mask.renderDistantWater(64, 36, camera, listA);
+            require(first != 0 && mask.distantWaterDraws() == 1 && mask.reusedDistantWaterMasks() == 0,
+                    "first distant water mask renders and caches immediately");
+            var expected = new float[64 * 36];
+            glGetTextureImage(first, 0, GL_DEPTH_COMPONENT, GL_FLOAT, expected);
+            boolean hitWater = false;
+            for (float d : expected) if (d > 0f && d < 1f) { hitWater = true; break; }
+            require(hitWater, "negative-coordinate distant water tile rasterizes into depth mask");
+
+            // Frame 2: identical camera, farPlane, and object identity -> reuse hit without redrawing.
+            int reused = mask.renderDistantWater(64, 36, camera, listA);
+            require(reused == first && mask.distantWaterDraws() == 1 && mask.reusedDistantWaterMasks() == 1,
+                    "static distant water mask reuses cached depth texture");
+
+            // Invalidation 1: farPlane change with identical rasterProjection must redraw.
+            camera.parameters().farPlane = 4096f;
+            int afterFar = mask.renderDistantWater(64, 36, camera, listA);
+            require(afterFar != 0 && mask.distantWaterDraws() == 2 && mask.reusedDistantWaterMasks() == 1,
+                    "farPlane change invalidates distant water mask cache");
+            var farDepths = new float[64 * 36];
+            glGetTextureImage(afterFar, 0, GL_DEPTH_COMPONENT, GL_FLOAT, farDepths);
+            require(!Arrays.equals(expected, farDepths), "farPlane change produces distinct depth encoding");
+
+            // Invalidation 2: camera translation invalidates cache.
+            camera.update(view, projection, 1.0, 180.0, 0.0);
+            camera.parameters().farPlane = 4096f;
+            mask.renderDistantWater(64, 36, camera, listA);
+            require(mask.distantWaterDraws() == 3, "camera move invalidates distant water mask cache");
+
+            // Invalidation 3: replaced DepthGeometry object with SAME GL buffer ID and list size must invalidate.
+            var tileB = new TerrainScene.DepthGeometry(buffer, 6, -256, 0, -320);
+            mask.renderDistantWater(64, 36, camera, List.of(tileB));
+            require(mask.distantWaterDraws() == 4, "replaced DepthGeometry identity invalidates cache");
+
+            // Invalidation 4: target resize invalidates cache.
+            mask.renderDistantWater(60, 36, camera, List.of(tileB));
+            require(mask.distantWaterDraws() == 5, "target resize invalidates cache");
+
+            // Invalidation 5: non-standard depth range invalidates cache.
+            glDepthRange(0.1, 0.9);
+            try {
+                mask.renderDistantWater(60, 36, camera, List.of(tileB));
+                require(mask.distantWaterDraws() == 6, "non-standard GL depth range invalidates cache");
+            } finally {
+                glDepthRange(0.0, 1.0);
+            }
+
+            // Invalidation 6: explicit invalidateCache() (world reset / reload) forces redraw.
+            mask.renderDistantWater(60, 36, camera, List.of(tileB)); // fresh standard-state cache entry (draw 7)
+            mask.renderDistantWater(60, 36, camera, List.of(tileB)); // reuse hit (reuse 2)
+            require(mask.distantWaterDraws() == 7 && mask.reusedDistantWaterMasks() == 2,
+                    "standard state restores distant water mask reuse");
+            mask.invalidateCache();
+            mask.renderDistantWater(60, 36, camera, List.of(tileB));
+            require(mask.distantWaterDraws() == 8, "explicit world/reload cache invalidation forces redraw");
+            require(glGetError() == GL_NO_ERROR, "distant water mask reuse OpenGL errors");
+        } finally {
+            glDeleteBuffers(buffer);
+        }
+        System.out.println("PASS distant water mask reuse, farPlane/camera/identity/resize/state/reload invalidation");
     }
 
     private static void verifyBatchedShapeDepth() {

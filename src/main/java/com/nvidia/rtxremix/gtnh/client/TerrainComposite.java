@@ -678,11 +678,11 @@ final class TerrainComposite implements AutoCloseable {
             }
             // Transmitted rays can hit the bed or sky. Only the submitted water mesh
             // authorizes this test, never a DH color or a neighboring land pixel.
-            bool distantWaterHit(float lod, float raw, vec3 rgb, out vec3 result) {
+            bool distantWaterFront(float lod, float raw, out float front) {
                 if (!hasDistantWater || raw <= 0.0) return false;
                 float d = texelFetch(distantWaterDepth, ivec2(gl_FragCoord.xy), 0).r;
                 if (!surface(d)) return false;
-                float front = remixFarPlane / (remixFarPlane - d * (remixFarPlane - 1.0));
+                front = remixFarPlane / (remixFarPlane - d * (remixFarPlane - 1.0));
                 vec3 view = vec3((uv * 2.0 - 1.0) * projectionSpread, 1.0);
                 float dy = -dot(view, waterView.xyz);
                 if (dy <= 0.0) return false;
@@ -690,19 +690,21 @@ final class TerrainComposite implements AutoCloseable {
                 if (lod > 0.0 && (front - lod) * dy > 0.22) return false;
                 float hit = remixViewDepth(raw);
                 // At low depth resolution compare against the same plane at the
-                // actual ray center, never expand the tolerance across a shoreline.
+                // actual Y-flipped ray texel center, never expand tolerance across a shoreline.
                 if (raw < 1.0 && hit < front - depthTolerance(front)) {
                     vec2 size = vec2(textureSize(remixDepth, 0));
-                    vec2 center = (floor(uv * size) + 0.5) / size;
+                    vec2 center = remixUv((floor(remixUv(uv) * size) + 0.5) / size);
                     float nearby = texture(distantWaterDepth, center).r;
                     if (!surface(nearby)) return false;
                     float other = remixFarPlane / (remixFarPlane - nearby * (remixFarPlane - 1.0));
                     float slope = -dot(vec3((center * 2.0 - 1.0) * projectionSpread, 1.0), waterView.xyz);
                     if (abs(other * slope - front * dy) > 0.15 || hit < other - depthTolerance(other)) return false;
                 }
-                float column = lod > front + 0.25 ? lod - front : -1.0;
-                result = applyAerialPerspective(scatterWaterColumn(rgb, column), front);
                 return true;
+            }
+            vec3 shadeDistantWater(float lod, float front, vec3 rgb) {
+                float column = lod > front + 0.25 ? lod - front : -1.0;
+                return applyAerialPerspective(scatterWaterColumn(rgb, column), front);
             }
             void main() {
                 vec2 tracedUv = vec2(uv.x, 1.0 - uv.y);
@@ -723,9 +725,9 @@ final class TerrainComposite implements AutoCloseable {
                     float hostDepth = earlyPass0 ? rayDepth : texelFetch(terrainDepth, pixel, 0).r;
                     if (!earlyPass0 && lodRadius > 0.0 && !surface(hostDepth)) {
                         float z = lodViewDepth(uv);
-                        vec3 wet;
-                        if (distantWaterHit(z, rayDepthRaw, rgb, wet)) {
-                            color = vec4(wet, 1.0);
+                        float waterFront;
+                        if (distantWaterFront(z, rayDepthRaw, waterFront)) {
+                            color = vec4(shadeDistantWater(z, waterFront, rgb), 1.0);
                             gl_FragDepth = hostDepth;
                             return;
                         }
@@ -840,9 +842,9 @@ final class TerrainComposite implements AutoCloseable {
                 // Preserve host ownership before resolving the independent DH layer.
                 if (lodRadius > 0.0 && coveredTerrain && !surface(rasterDepth)) {
                     float z = lodViewDepth(uv);
-                    vec3 wet;
-                    if (distantWaterHit(z, tracedRaw, readRemixColor(tracedUv), wet)) {
-                        color = vec4(wet, 1.0);
+                    float waterFront;
+                    if (distantWaterFront(z, tracedRaw, waterFront)) {
+                        color = vec4(shadeDistantWater(z, waterFront, readRemixColor(tracedUv)), 1.0);
                         return;
                     }
                     if (z > 0.0 && lodCylinder(z) >= 0.4 * lodRadius) {

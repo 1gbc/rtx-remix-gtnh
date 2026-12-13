@@ -76,6 +76,7 @@ final class GeometryDepthMask implements AutoCloseable {
     private final int framebuffer = glCreateFramebuffers();
     private final FrustumIntersection frustum = new FrustumIntersection();
     private final Vector3f rasterOffset = new Vector3f();
+    private final Matrix4f distantWaterProjection = new Matrix4f();
     private final FloatBuffer matrixBuffer = ByteBuffer.allocateDirect(MATRIX_FLOATS * Float.BYTES)
             .order(ByteOrder.nativeOrder()).asFloatBuffer();
     private final boolean batchShapeDraws;
@@ -91,6 +92,8 @@ final class GeometryDepthMask implements AutoCloseable {
     private final ShapeBatch cachedShapes = new ShapeBatch();
     private final TranslucentMask cachedTranslucency = new TranslucentMask();
     private long reusedTranslucentMasks;
+    private long reusedDistantWaterMasks;
+    private long distantWaterDraws;
     private long reusedShapeMasks;
     private long savedShapeDraws;
     private static final boolean REUSE_SHAPE_MASKS = Boolean.parseBoolean(
@@ -305,14 +308,14 @@ final class GeometryDepthMask implements AutoCloseable {
             List<TerrainScene.DepthGeometry> geometry, boolean forgeExpansion) {
         if (geometry == null || geometry.isEmpty()) return 0;
         boolean cacheable = reuseTranslucentMasks && stableTranslucentView(frameWidth, frameHeight, camera);
-        if (cacheable && cachedTranslucency.matches(geometry, List.of(), forgeExpansion, SurfaceMode.DEPTH_ONLY)) {
+        if (cacheable && cachedTranslucency.matches(geometry, List.of(), forgeExpansion, SurfaceMode.DEPTH_ONLY, 0f)) {
             return reusedTranslucentMask();
         }
         int mask = render(frameWidth, frameHeight, camera, geometry, forgeExpansion);
         if (mask != 0 && reuseTranslucentMasks) {
             cachedTranslucency.recordView(camera);
             if (cacheable || (width == frameWidth && height == frameHeight && standardTranslucentDepthState())) {
-                cachedTranslucency.save(mask, geometry, List.of(), forgeExpansion, SurfaceMode.DEPTH_ONLY);
+                cachedTranslucency.save(mask, geometry, List.of(), forgeExpansion, SurfaceMode.DEPTH_ONLY, 0f);
             }
         }
         return mask;
@@ -325,7 +328,7 @@ final class GeometryDepthMask implements AutoCloseable {
         boolean mayDrawClearGlass = previewDepth != 0 && clearGlass != null && !clearGlass.isEmpty();
         boolean staticGeometry = reuseTranslucentMasks && !mayDrawClearGlass;
         boolean cacheable = staticGeometry && stableTranslucentView(frameWidth, frameHeight, camera);
-        if (cacheable && cachedTranslucency.matches(water, glass, forgeExpansion, SurfaceMode.WATER_GLASS)) {
+        if (cacheable && cachedTranslucency.matches(water, glass, forgeExpansion, SurfaceMode.WATER_GLASS, 0f)) {
             return reusedTranslucentMask();
         }
         var projection = camera.rasterProjection();
@@ -350,7 +353,7 @@ final class GeometryDepthMask implements AutoCloseable {
         if (staticGeometry) {
             cachedTranslucency.recordView(camera);
             if (mask != 0 && (cacheable || (width == frameWidth && height == frameHeight && standardTranslucentDepthState()))) {
-                cachedTranslucency.save(mask, water, glass, forgeExpansion, mode);
+                cachedTranslucency.save(mask, water, glass, forgeExpansion, mode, 0f);
             }
         }
         return mask;
@@ -369,6 +372,13 @@ final class GeometryDepthMask implements AutoCloseable {
     }
 
     long reusedTranslucentMasks() { return reusedTranslucentMasks; }
+    long reusedDistantWaterMasks() { return reusedDistantWaterMasks; }
+    long distantWaterDraws() { return distantWaterDraws; }
+
+    void invalidateCache() {
+        cachedShapes.clear();
+        cachedTranslucency.clear();
+    }
 
     private static final class TranslucentMask {
         private final Matrix4f projection = new Matrix4f();
@@ -378,11 +388,13 @@ final class GeometryDepthMask implements AutoCloseable {
         private boolean hasView;
         private boolean forgeExpansion;
         private SurfaceMode mode;
+        private float farPlane;
         private int texture;
 
         void clear() {
             texture = 0;
             hasView = false;
+            farPlane = 0f;
             water.clear();
             glass.clear();
         }
@@ -396,9 +408,10 @@ final class GeometryDepthMask implements AutoCloseable {
         }
 
         void save(int texture, List<TerrainScene.DepthGeometry> water, List<TerrainScene.DepthGeometry> glass,
-                boolean forgeExpansion, SurfaceMode mode) {
+                boolean forgeExpansion, SurfaceMode mode, float farPlane) {
             this.forgeExpansion = forgeExpansion;
             this.mode = mode;
+            this.farPlane = farPlane;
             this.water.clear();
             this.glass.clear();
             if (water != null) for (var mesh : water) this.water.add(mesh);
@@ -412,8 +425,9 @@ final class GeometryDepthMask implements AutoCloseable {
         }
 
         boolean matches(List<TerrainScene.DepthGeometry> water, List<TerrainScene.DepthGeometry> glass,
-                boolean forgeExpansion, SurfaceMode mode) {
+                boolean forgeExpansion, SurfaceMode mode, float farPlane) {
             return texture != 0 && this.mode == mode && this.forgeExpansion == forgeExpansion
+                    && Float.floatToRawIntBits(this.farPlane) == Float.floatToRawIntBits(farPlane)
                     && sameMeshes(this.water, water) && sameMeshes(this.glass, glass);
         }
 
@@ -599,17 +613,33 @@ final class GeometryDepthMask implements AutoCloseable {
         });
     }
 
-    int renderDistantWater(int width, int height, SceneCamera camera, List<TerrainScene.DepthGeometry> water) {
-        if (water.isEmpty()) return 0;
-        // Preserve raster X/Y/W. A 1-block near plane keeps 24-bit depth precise out to the Remix far plane.
+    int renderDistantWater(int frameWidth, int frameHeight, SceneCamera camera, List<TerrainScene.DepthGeometry> water) {
+        if (water == null || water.isEmpty()) return 0;
         float far = camera.parameters().farPlane;
+        boolean cacheable = reuseTranslucentMasks && stableTranslucentView(frameWidth, frameHeight, camera);
+        if (cacheable && cachedTranslucency.matches(water, List.of(), false, SurfaceMode.DEPTH_ONLY, far)) {
+            reusedDistantWaterMasks++;
+            return reusedTranslucentMask();
+        }
+        // Preserve raster X/Y/W. A 1-block near plane keeps 24-bit depth precise out to the Remix far plane.
         float a = (far + 1f) / (far - 1f);
-        var p = new Matrix4f(camera.rasterProjection());
-        p.m02(a * p.m03()).m12(a * p.m13()).m22(a * p.m23()).m32(a * p.m33() - 2f * far / (far - 1f));
-        return render(width, height, false, () -> {
-            setTransform(p);
+        distantWaterProjection.set(camera.rasterProjection());
+        distantWaterProjection.m02(a * distantWaterProjection.m03())
+                .m12(a * distantWaterProjection.m13())
+                .m22(a * distantWaterProjection.m23())
+                .m32(a * distantWaterProjection.m33() - 2f * far / (far - 1f));
+        distantWaterDraws++;
+        int mask = render(frameWidth, frameHeight, false, () -> {
+            setTransform(distantWaterProjection);
             drawSections(camera, water, false);
         });
+        if (mask != 0 && reuseTranslucentMasks) {
+            cachedTranslucency.recordView(camera);
+            if (cacheable || (width == frameWidth && height == frameHeight && standardTranslucentDepthState())) {
+                cachedTranslucency.save(mask, water, List.of(), false, SurfaceMode.DEPTH_ONLY, far);
+            }
+        }
+        return mask;
     }
 
     private void drawSections(SceneCamera camera, List<TerrainScene.DepthGeometry> geometry, boolean cullSections) {
