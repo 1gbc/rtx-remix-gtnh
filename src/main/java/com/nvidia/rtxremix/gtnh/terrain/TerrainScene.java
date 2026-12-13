@@ -38,6 +38,7 @@ import static org.lwjgl.opengl.GL45C.*;
 
 @Lwjgl3Aware
 public final class TerrainScene {
+    public static final float WATER_NORMAL_TILE_SIZE = WaterMaterial.NORMAL_TILE_SIZE;
     static final int MAX_MESH_BYTES = 4 * 1024 * 1024;
 
     private final RemixAPI api;

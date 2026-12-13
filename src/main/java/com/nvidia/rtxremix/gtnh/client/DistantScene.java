@@ -1,6 +1,5 @@
 package com.nvidia.rtxremix.gtnh.client;
 
-import com.nvidia.rtxremix.HardcodedVertex;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
 import com.nvidia.rtxremix.InstanceCategoryBit;
 import com.nvidia.rtxremix.MaterialInfo;
@@ -47,6 +46,14 @@ final class DistantScene {
     private final Transform placement = new Transform();
     private final IdentityHashMap<byte[], Tile> cache = new IdentityHashMap<>();
     private final List<Tile> visible = new ArrayList<>();
+    private final List<Tile> rebuildQueue = new ArrayList<>();
+    private final PieceList landPieces = new PieceList();
+    private final PieceList lakePieces = new PieceList();
+    private final PieceList coldLakePieces = new PieceList();
+    private final PieceList swampLakePieces = new PieceList();
+    private final List<MeshUploader.Source> scratchSurfaces = new ArrayList<>(4);
+    private java.nio.FloatBuffer waterPositionScratch;
+    private WaterHost waterPositionScratchHost;
     private Material ground;
     private int frame, resident, logged;
     private int builds, releases;
@@ -65,6 +72,7 @@ final class DistantScene {
         int seen, quads, wet, clipX, clipZ, radius, required;
         int cell;
         long landCells, waterCells;
+        long distSq;
         boolean emptySource;
         Mesh mesh;
         TerrainScene.DepthGeometry waterMask;
@@ -129,9 +137,37 @@ final class DistantScene {
         // RendererScene.clearTerrain has already released the mesh store.
         cache.clear();
         visible.clear();
+        rebuildQueue.clear();
+        landPieces.release();
+        lakePieces.release();
+        coldLakePieces.release();
+        swampLakePieces.release();
+        scratchSurfaces.clear();
+        releaseWaterPositionScratch();
         resident = logged = 0;
         shown.clear();
         failed = false;
+    }
+
+    private java.nio.FloatBuffer borrowWaterPositions(WaterHost host, int floats) {
+        if (waterPositionScratch != null && waterPositionScratchHost == host
+                && waterPositionScratch.capacity() >= floats) {
+            waterPositionScratch.clear();
+            return waterPositionScratch;
+        }
+        releaseWaterPositionScratch();
+        int cap = Math.max(floats, 4096);
+        waterPositionScratch = host.allocWaterPositions(cap);
+        waterPositionScratchHost = host;
+        return waterPositionScratch;
+    }
+
+    private void releaseWaterPositionScratch() {
+        if (waterPositionScratch != null) {
+            if (waterPositionScratchHost != null) waterPositionScratchHost.freeWaterPositions(waterPositionScratch);
+            waterPositionScratch = null;
+            waterPositionScratchHost = null;
+        }
     }
 
     void hideAll() {
@@ -209,25 +245,13 @@ final class DistantScene {
         int cx = ((int)Math.floor(camera.eyeX()) >> 4) * 16 + 8;
         int cz = ((int)Math.floor(camera.eyeZ()) >> 4) * 16 + 8;
         int radius = Math.max(16, chunks * 16);
-        boolean anyRebuild = false;
-        for (int i = 0, n = visible.size(); i < n; i++) {
-            Tile tile = visible.get(i);
-            if (needsRebuild(tile, cx, cz, radius)
-                    && !(tile.required > 0 && tile.clipX == cx && tile.clipZ == cz && tile.radius == radius
-                            && (resident - tile.quads) + tile.required > maxQuads)) {
-                anyRebuild = true;
-                break;
-            }
-        }
-        if (anyRebuild) {
-            visible.sort((a, b) -> Long.compare(
-                    tileDistanceSq(a.x, a.z, a.maxX, a.maxZ, cx, cz),
-                    tileDistanceSq(b.x, b.z, b.maxX, b.maxZ, cx, cz)));
-        }
         int originX = camera.originX(), originZ = camera.originZ();
         rim.begin(cx, cz, radius);
+        rebuildQueue.clear();
         int uploaded = 0, drawn = 0, wet = 0;
+        long blend = waterHost.distantBlend();
         try {
+            // Single pass: show already-valid tiles immediately and collect only tiles that need rebuilding.
             for (int i = 0, n = visible.size(); i < n; i++) {
                 Tile tile = visible.get(i);
                 if (tile.required > 0 && tile.clipX == cx && tile.clipZ == cz && tile.radius == radius
@@ -236,6 +260,25 @@ final class DistantScene {
                     continue;
                 }
                 if (needsRebuild(tile, cx, cz, radius)) {
+                    tile.distSq = tileDistanceSq(tile.x, tile.z, tile.maxX, tile.maxZ, cx, cz);
+                    rebuildQueue.add(tile);
+                    continue;
+                }
+                if (tile.mesh == null || !tile.mesh.available()) continue;
+                placement.setTranslation(tile.x - originX, tile.y, tile.z - originZ);
+                tile.mesh.show(placement, InstanceCategoryBit.IGNORE_BAKED_LIGHTING, blend, originX, originZ);
+                shown.add(tile);
+                if (tile.waterMask != null) waterMasks.add(tile.waterMask);
+                rim.include(tile.x, tile.z, tile.cell, tile.landCells, tile.waterCells);
+                drawn += tile.quads;
+                wet += tile.wet;
+            }
+            if (!rebuildQueue.isEmpty()) {
+                if (rebuildQueue.size() > 1) {
+                    rebuildQueue.sort(DistantScene::compareRebuildPriority);
+                }
+                for (int i = 0, n = rebuildQueue.size(); i < n; i++) {
+                    Tile tile = rebuildQueue.get(i);
                     if (uploaded >= uploadBudget || !scene.terrain().hasUploadBudget()) {
                         // Hide stale instances immediately so this area falls back cleanly to DH,
                         // without retiring cached meshes onto an exhausted budget/retirement queue.
@@ -243,16 +286,16 @@ final class DistantScene {
                         continue;
                     }
                     uploaded += build(tile, cx, cz, radius, waterHost, world);
+                    if (tile.mesh == null || !tile.mesh.available()) continue;
+                    placement.setTranslation(tile.x - originX, tile.y, tile.z - originZ);
+                    tile.mesh.show(placement, InstanceCategoryBit.IGNORE_BAKED_LIGHTING, blend, originX, originZ);
+                    shown.add(tile);
+                    if (tile.waterMask != null) waterMasks.add(tile.waterMask);
+                    rim.include(tile.x, tile.z, tile.cell, tile.landCells, tile.waterCells);
+                    drawn += tile.quads;
+                    wet += tile.wet;
                 }
-                if (tile.mesh == null || !tile.mesh.available()) continue;
-                placement.setTranslation(tile.x - originX, tile.y, tile.z - originZ);
-                tile.mesh.show(placement, InstanceCategoryBit.IGNORE_BAKED_LIGHTING, waterHost.distantBlend(),
-                        originX, originZ);
-                shown.add(tile);
-                if (tile.waterMask != null) waterMasks.add(tile.waterMask);
-                rim.include(tile.x, tile.z, tile.cell, tile.landCells, tile.waterCells);
-                drawn += tile.quads;
-                wet += tile.wet;
+                rebuildQueue.clear();
             }
             if (drawn > 0 && (logged == 0 || frame % 600 == 0)) {
                 logged++;
@@ -260,6 +303,7 @@ final class DistantScene {
                         drawn, wet, visible.size());
             }
         } catch (RuntimeException | LinkageError error) {
+            rebuildQueue.clear();
             failed = true;
             for (Tile tile : visible) {
                 if (tile.mesh != null && tile.mesh.available()) tile.mesh.hide();
@@ -269,6 +313,15 @@ final class DistantScene {
             return false;
         }
         return drawn > 0;
+    }
+
+    private static int compareRebuildPriority(Tile a, Tile b) {
+        int cmp = Long.compare(a.distSq, b.distSq);
+        if (cmp != 0) return cmp;
+        cmp = Integer.compare(a.x, b.x);
+        if (cmp != 0) return cmp;
+        cmp = Integer.compare(a.z, b.z);
+        return cmp != 0 ? cmp : Integer.compare(a.y, b.y);
     }
 
     private static boolean exterior(Tile t, int x, int z, int r) {
@@ -291,6 +344,38 @@ final class DistantScene {
 
     record Piece(int base, int x0, int x1, int z0, int z1) {}
 
+    /** Reusable flat primitive storage (5 ints per clipped quad) avoiding Piece object churn during flight. */
+    private static final class PieceList {
+        private static final int EMPTY_CAP = 0;
+        private static final int[] EMPTY = new int[EMPTY_CAP];
+        private int[] data = EMPTY;
+        private int count;
+
+        void clear() { count = 0; }
+
+        void release() {
+            data = EMPTY;
+            count = 0;
+        }
+
+        int size() { return count; }
+        boolean isEmpty() { return count == 0; }
+
+        void add(int base, int x0, int x1, int z0, int z1) {
+            int offset = count * 5;
+            if (offset + 5 > data.length) {
+                int newLen = Math.max(256 * 5, data.length << 1);
+                data = java.util.Arrays.copyOf(data, newLen);
+            }
+            data[offset] = base;
+            data[offset + 1] = x0;
+            data[offset + 2] = x1;
+            data[offset + 3] = z0;
+            data[offset + 4] = z1;
+            count++;
+        }
+    }
+
     // Eight by eight cells per cached mesh, after clipping. Only used for deciding
     // whether to feather the near side. The far pixel still needs a real depth match.
     static long cells(List<Piece> faces, int cell) {
@@ -301,6 +386,19 @@ final class DistantScene {
             int first = p.x0 / cell, end = (p.x1 - 1) / cell + 1;
             long row = (1L << end) - (1L << first);
             for (int z = p.z0 / cell; z <= (p.z1 - 1) / cell; z++) bits |= row << (8 * z);
+        }
+        return bits;
+    }
+
+    private static long cells(PieceList faces, int cell) {
+        long bits = 0;
+        int[] arr = faces.data;
+        for (int i = 0, endIdx = faces.count * 5; i < endIdx; i += 5) {
+            int x0 = arr[i + 1], x1 = arr[i + 2], z0 = arr[i + 3], z1 = arr[i + 4];
+            if (x0 >= x1 || z0 >= z1) continue;
+            int first = x0 / cell, end = (x1 - 1) / cell + 1;
+            long row = (1L << end) - (1L << first);
+            for (int z = z0 / cell; z <= (z1 - 1) / cell; z++) bits |= row << (8 * z);
         }
         return bits;
     }
@@ -343,6 +441,34 @@ final class DistantScene {
     // so diagonal corners outside Angelica's circular render distance stay ray-traced.
     static void clip(List<Piece> out, Piece p, int x, int z, int r) {
         clipCircle(out, p.base, p.x0, p.x1, p.z0, p.z1, x, z, (long) r * r);
+    }
+
+    private static void clipCircle(PieceList out, int base, int x0, int x1, int z0, int z1, int cx, int cz, long rSq) {
+        long nearDx = cx < x0 ? x0 - cx : (cx > x1 ? cx - x1 : 0);
+        long nearDz = cz < z0 ? z0 - cz : (cz > z1 ? cz - z1 : 0);
+        if (nearDx * nearDx + nearDz * nearDz >= rSq) {
+            out.add(base, x0, x1, z0, z1);
+            return;
+        }
+        long farDx = Math.max(Math.abs((long) x0 - cx), Math.abs((long) x1 - cx));
+        long farDz = Math.max(Math.abs((long) z0 - cz), Math.abs((long) z1 - cz));
+        if (farDx * farDx + farDz * farDz <= rSq) return;
+        int dx = x1 - x0, dz = z1 - z0;
+        if (dx <= CIRCLE_CLIP_STEP && dz <= CIRCLE_CLIP_STEP) {
+            long mx = (long) x0 + x1 - 2L * cx;
+            long mz = (long) z0 + z1 - 2L * cz;
+            if (mx * mx + mz * mz >= 4L * rSq) out.add(base, x0, x1, z0, z1);
+            return;
+        }
+        if (dx >= dz) {
+            int mid = (x0 + x1) >>> 1;
+            clipCircle(out, base, x0, mid, z0, z1, cx, cz, rSq);
+            clipCircle(out, base, mid, x1, z0, z1, cx, cz, rSq);
+        } else {
+            int mid = (z0 + z1) >>> 1;
+            clipCircle(out, base, x0, x1, z0, mid, cx, cz, rSq);
+            clipCircle(out, base, x0, x1, mid, z1, cx, cz, rSq);
+        }
     }
 
     private static void clipCircle(List<Piece> out, int base, int x0, int x1, int z0, int z1, int cx, int cz, long rSq) {
@@ -416,10 +542,12 @@ final class DistantScene {
     private int build(Tile tile, int cx, int cz, int radius, WaterHost waterHost, World world) {
         builds++;
         var data = ByteBuffer.wrap(tile.data).order(ByteOrder.LITTLE_ENDIAN);
-        var land = new ArrayList<Piece>();
-        var lake = new ArrayList<Piece>();
-        var coldLake = new ArrayList<Piece>();
-        var swampLake = new ArrayList<Piece>();
+        landPieces.clear();
+        lakePieces.clear();
+        coldLakePieces.clear();
+        swampLakePieces.clear();
+        long rSq = (long) radius * radius;
+        int relCx = cx - tile.x, relCz = cz - tile.z;
         int validSourceQuads = 0;
         int lastWaterChunkX = Integer.MIN_VALUE, lastWaterChunkZ = Integer.MIN_VALUE;
         TerrainScene.Layer lastWaterLayer = TerrainScene.Layer.WATER;
@@ -437,7 +565,7 @@ final class DistantScene {
             }
             tile.maxX = Math.max(tile.maxX,x1);
             tile.maxZ = Math.max(tile.maxZ,z1);
-            List<Piece> target = land;
+            PieceList target = landPieces;
             if (wet) {
                 int wx = tile.x + ((x0 + x1) >>> 1);
                 int wz = tile.z + ((z0 + z1) >>> 1);
@@ -456,10 +584,10 @@ final class DistantScene {
                         lastWaterLayer = layer;
                     }
                 }
-                target = layer == TerrainScene.Layer.WATER_COLD ? coldLake
-                        : layer == TerrainScene.Layer.WATER_SWAMP ? swampLake : lake;
+                target = layer == TerrainScene.Layer.WATER_COLD ? coldLakePieces
+                        : layer == TerrainScene.Layer.WATER_SWAMP ? swampLakePieces : lakePieces;
             }
-            clip(target, new Piece(i,x0,x1,z0,z1), cx-tile.x, cz-tile.z, radius);
+            clipCircle(target, i, x0, x1, z0, z1, relCx, relCz, rSq);
         }
         if (validSourceQuads == 0) {
             release(tile);
@@ -470,7 +598,7 @@ final class DistantScene {
             tile.radius = radius;
             return 0;
         }
-        int solid = land.size(), liquid = lake.size() + coldLake.size() + swampLake.size();
+        int solid = landPieces.size(), liquid = lakePieces.size() + coldLakePieces.size() + swampLakePieces.size();
         // Account for this tile's own quads being replaced so a tile does not reject its own update.
         int effectiveResident = resident - tile.quads;
         // Don't repeatedly rebuild the first over-budget buffer and starve smaller
@@ -496,11 +624,11 @@ final class DistantScene {
         TerrainScene.DepthGeometry candidateWaterMask = null;
         boolean includeWater = liquid > 0;
         if (includeWater) {
-            var positions = waterHost.allocWaterPositions(liquid * 18);
             try {
-                for (var faces : List.of(lake, coldLake, swampLake)) {
-                    for (Piece piece : faces) writeWaterDepth(data, piece, positions);
-                }
+                var positions = borrowWaterPositions(waterHost, liquid * 18);
+                writeWaterDepthList(data, lakePieces, positions);
+                writeWaterDepthList(data, coldLakePieces, positions);
+                writeWaterDepthList(data, swampLakePieces, positions);
                 if (positions.position() > 0) {
                     candidateWaterMask = waterHost.createWaterMask(tile.x, tile.y, tile.z, positions.flip());
                 }
@@ -509,8 +637,6 @@ final class DistantScene {
                 candidateWaterMask = null;
                 RemixClient.LOG.warn("RTX Remix DH water mask unavailable for tile ({},{},{}), retaining land only",
                         tile.x, tile.y, tile.z, maskError);
-            } finally {
-                waterHost.freeWaterPositions(positions);
             }
         }
         int publishedLiquid = includeWater ? liquid : 0;
@@ -524,26 +650,28 @@ final class DistantScene {
             return 0;
         }
         Mesh candidateMesh;
+        scratchSurfaces.clear();
         try {
             if (ground == null) ground = material(0x44484c4f440001L, 1,1,1,0.90f);
-            var surfaces = new ArrayList<MeshUploader.Source>(4);
-            if (solid > 0) surfaces.add(surface(data,land,ground,null));
+            if (solid > 0) scratchSurfaces.add(surface(data, landPieces, ground, null));
             if (includeWater) {
-                if (!lake.isEmpty()) surfaces.add(surface(data,lake,waterHost.waterMaterial(TerrainScene.Layer.WATER),tile));
-                if (!coldLake.isEmpty()) surfaces.add(surface(data,coldLake,waterHost.waterMaterial(TerrainScene.Layer.WATER_COLD),tile));
-                if (!swampLake.isEmpty()) surfaces.add(surface(data,swampLake,waterHost.waterMaterial(TerrainScene.Layer.WATER_SWAMP),tile));
+                if (!lakePieces.isEmpty()) scratchSurfaces.add(surface(data, lakePieces, waterHost.waterMaterial(TerrainScene.Layer.WATER), tile));
+                if (!coldLakePieces.isEmpty()) scratchSurfaces.add(surface(data, coldLakePieces, waterHost.waterMaterial(TerrainScene.Layer.WATER_COLD), tile));
+                if (!swampLakePieces.isEmpty()) scratchSurfaces.add(surface(data, swampLakePieces, waterHost.waterMaterial(TerrainScene.Layer.WATER_SWAMP), tile));
             }
-            candidateMesh = uploader.upload(scene.terrain(), surfaces, MeshUploader.DepthWinding.REVERSED, null).mesh();
+            candidateMesh = uploader.upload(scene.terrain(), scratchSurfaces, MeshUploader.DepthWinding.REVERSED, null).mesh();
         } catch (RuntimeException | LinkageError uploadError) {
             freeWaterMask(candidateWaterMask);
             throw uploadError;
+        } finally {
+            scratchSurfaces.clear();
         }
         // Atomic swap: release old resources only once the replacement mesh and mask are ready.
         release(tile);
         tile.cell = Math.max(CIRCLE_CLIP_STEP, (Math.max(tile.maxX, tile.maxZ) + 7) / 8);
-        tile.landCells = cells(land, tile.cell);
+        tile.landCells = cells(landPieces, tile.cell);
         tile.waterCells = includeWater
-                ? (cells(lake, tile.cell) | cells(coldLake, tile.cell) | cells(swampLake, tile.cell)) : 0L;
+                ? (cells(lakePieces, tile.cell) | cells(coldLakePieces, tile.cell) | cells(swampLakePieces, tile.cell)) : 0L;
         tile.mesh = candidateMesh;
         tile.waterMask = candidateWaterMask;
         tile.wet = publishedLiquid;
@@ -568,38 +696,63 @@ final class DistantScene {
     }
 
     static void writeWaterDepth(ByteBuffer data, Piece p, java.nio.FloatBuffer positions) {
-        if (data.get(p.base + 13) != 1) return;
+        writeWaterDepth(data, p.base, p.x0, p.x1, p.z0, p.z1, positions);
+    }
+
+    private static void writeWaterDepth(ByteBuffer data, int base, int x0, int x1, int z0, int z1,
+            java.nio.FloatBuffer positions) {
+        if (data.get(base + 13) != 1) return;
         for (int vertex : TRIANGLES) {
-            int i = p.base + vertex * 16;
-            positions.put(Math.max(p.x0, Math.min(p.x1, Short.toUnsignedInt(data.getShort(i)))))
+            int i = base + vertex * 16;
+            positions.put(Math.max(x0, Math.min(x1, Short.toUnsignedInt(data.getShort(i)))))
                     .put(Short.toUnsignedInt(data.getShort(i + 2)) - WATER_OFFSET)
-                    .put(Math.max(p.z0, Math.min(p.z1, Short.toUnsignedInt(data.getShort(i + 4)))));
+                    .put(Math.max(z0, Math.min(z1, Short.toUnsignedInt(data.getShort(i + 4)))));
         }
     }
 
-    private static MeshUploader.Source surface(ByteBuffer data, List<Piece> pieces,
+    private static void writeWaterDepthList(ByteBuffer data, PieceList faces, java.nio.FloatBuffer positions) {
+        int[] arr = faces.data;
+        for (int idx = 0, end = faces.count * 5; idx < end; idx += 5) {
+            writeWaterDepth(data, arr[idx], arr[idx + 1], arr[idx + 2], arr[idx + 3], arr[idx + 4], positions);
+        }
+    }
+
+    private static MeshUploader.Source surface(ByteBuffer data, PieceList pieces,
             Material material, Tile water) {
         int count = pieces.size();
-        return new MeshUploader.Source(count*4, false, out -> {
-            var v = new HardcodedVertex();
-            for (Piece p : pieces) {
-                int base = p.base;
-                int[] normal = NORMAL[data.get(base+13)];
-                for (int i=base; i<base+64; i+=16) {
-                    for (int a=0; a<3; a++) {
-                        v.position[a] = Short.toUnsignedInt(data.getShort(i+2*a));
-                        v.normal[a] = normal[a];
+        return new MeshUploader.Source(count * 4, false, out -> {
+            int[] arr = pieces.data;
+            int ox = water != null ? water.x : 0;
+            int oy = water != null ? water.y : 0;
+            int oz = water != null ? water.z : 0;
+            for (int idx = 0, end = count * 5; idx < end; idx += 5) {
+                int base = arr[idx];
+                int x0 = arr[idx + 1], x1 = arr[idx + 2], z0 = arr[idx + 3], z1 = arr[idx + 4];
+                int[] normal = NORMAL[data.get(base + 13)];
+                float nx = normal[0], ny = normal[1], nz = normal[2];
+                float yOffset = (water != null && normal[1] == 1) ? WATER_OFFSET : 0f;
+                for (int i = base; i < base + 64; i += 16) {
+                    float px = Math.max(x0, Math.min(x1, Short.toUnsignedInt(data.getShort(i))));
+                    float py = Short.toUnsignedInt(data.getShort(i + 2)) - yOffset;
+                    float pz = Math.max(z0, Math.min(z1, Short.toUnsignedInt(data.getShort(i + 4))));
+                    float u = 0f, v = 0f;
+                    int color;
+                    if (water != null) {
+                        u = (normal[0] != 0 ? pz + oz : px + ox) / TerrainScene.WATER_NORMAL_TILE_SIZE;
+                        v = (normal[1] != 0 ? pz + oz : py + oy) / TerrainScene.WATER_NORMAL_TILE_SIZE;
+                        color = -1;
+                    } else {
+                        color = opaqueArgb(data.getInt(i + 8));
                     }
-                    v.position[0] = Math.max(p.x0, Math.min(p.x1, v.position[0]));
-                    v.position[2] = Math.max(p.z0, Math.min(p.z1, v.position[2]));
-                    if (water != null && normal[1] == 1) v.position[1] -= WATER_OFFSET;
-                    v.color = water != null ? -1 : opaqueArgb(data.getInt(i+8));
-                    v.writeTo(out);
+                    out.putFloat(px).putFloat(py).putFloat(pz)
+                            .putFloat(nx).putFloat(ny).putFloat(nz)
+                            .putFloat(u).putFloat(v)
+                            .putInt(color)
+                            .putLong(0L).putLong(0L).putLong(0L).putInt(0);
                 }
             }
             out.flip();
-            if (water != null) TerrainScene.applyWaterTexcoords(out, count*4, water.x, water.y, water.z);
-            return new MeshUploader.WrittenSurface(count*4, material);
+            return new MeshUploader.WrittenSurface(count * 4, material);
         });
     }
 }

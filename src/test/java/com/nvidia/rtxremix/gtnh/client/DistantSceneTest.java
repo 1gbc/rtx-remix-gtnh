@@ -156,6 +156,8 @@ class DistantSceneTest {
         int nextBuffer = 1;
         int createdMasks;
         int freedMasks;
+        int posAllocs;
+        int posFrees;
         boolean failNextMask;
 
         RecordingWaterHost(com.nvidia.rtxremix.core.RendererScene scene) {
@@ -171,10 +173,13 @@ class DistantSceneTest {
         @Override public long distantBlend() { return 0L; }
 
         @Override public java.nio.FloatBuffer allocWaterPositions(int floats) {
+            posAllocs++;
             return java.nio.FloatBuffer.allocate(floats);
         }
 
-        @Override public void freeWaterPositions(java.nio.FloatBuffer positions) {}
+        @Override public void freeWaterPositions(java.nio.FloatBuffer positions) {
+            posFrees++;
+        }
 
         @Override
         public com.nvidia.rtxremix.gtnh.terrain.TerrainScene.DepthGeometry createWaterMask(
@@ -433,6 +438,126 @@ class DistantSceneTest {
             }
             assertEquals(4, ds.residentQuads());
             assertEquals(1, fake.activeInstances.size());
+        }
+    }
+
+    @Test
+    void highSpeedFlightBackAndForthAndResetReleasesAllHandlesAndTracksCost() {
+        var fake = new com.nvidia.rtxremix.core.FakeRendererScene(true);
+        try (var indices = new com.nvidia.rtxremix.core.QuadIndexBuffer(ByteBuffer::allocateDirect, b -> {})) {
+            var uploader = new com.nvidia.rtxremix.core.MeshUploader(indices, ByteBuffer::allocateDirect, b -> {});
+            var waterHost = new RecordingWaterHost(fake.scene);
+            var ds = new DistantScene(fake.scene, uploader, waterHost, 2_000_000, 64_000);
+            // Build 120 realistic DH tiles (10x12 grid, 64x64 blocks each, 200 land + 40 water quads = 240 quads/tile).
+            int cols = 10, rows = 12;
+            byte[][] tiles = new byte[cols * rows][];
+            int[] tx = new int[cols * rows];
+            int[] tz = new int[cols * rows];
+            for (int r = 0; r < rows; r++) {
+                for (int c = 0; c < cols; c++) {
+                    int idx = r * cols + c;
+                    tx[idx] = (c - 5) * 64;
+                    tz[idx] = (r - 6) * 64;
+                    tiles[idx] = makeTileData(200, 40, 0, 64, 0, 64);
+                }
+            }
+
+            var noopHost = new com.nvidia.rtxremix.core.RendererScene.HostResources() {
+                @Override public void finishPendingFrame() {}
+                @Override public void clearSpecialEntityPlacements() {}
+                @Override public void releaseEntityTextures() {}
+                @Override public void resetTerrainState() { ds.reset(); }
+                @Override public void releaseBlockAtlas() {}
+                @Override public void releaseWaterMaterials() {}
+                @Override public void closeTerrainHostResources() {}
+                @Override public void clearCloudShadows() {}
+                @Override public void closeCloudShadows() {}
+                @Override public void resetSkyLightState() {}
+                @Override public void resetWorldState() {}
+                @Override public void resetWorldCoverage() {}
+                @Override public void closeHostResources() {}
+            };
+
+            // Warmup 10 frames so JIT compiles hot methods before measuring.
+            for (int f = 0; f < 10; f++) {
+                ds.begin();
+                for (int i = 0; i < tiles.length; i++) ds.capture(tiles[i], tx[i], 0, tz[i]);
+                ds.draw(cameraAt(f * 16.0, 120, 0), 8, waterHost, null);
+                fake.presentAndRelease();
+            }
+            fake.scene.clearWorld(noopHost, false);
+            assertEquals(0, fake.activeInstances.size());
+
+            var bean = (com.sun.management.ThreadMXBean) java.lang.management.ManagementFactory.getThreadMXBean();
+            long tid = Thread.currentThread().getId();
+            long allocBefore = bean.getThreadAllocatedBytes(tid);
+            long t0 = System.nanoTime();
+
+            // 80 flight frames: 40 chunks east, then 40 chunks west.
+            for (int f = 0; f < 80; f++) {
+                double ex = (f < 40 ? f : 79 - f) * 16.0 + 4.0;
+                var cam = cameraAt(ex, 120, 4.0);
+                ds.begin();
+                for (int i = 0; i < tiles.length; i++) ds.capture(tiles[i], tx[i], 0, tz[i]);
+                ds.draw(cam, 8, waterHost, null);
+                assertEquals(ds.shownTileCount(), fake.activeInstances.size(),
+                        "Shown tiles must equal active native instances on frame " + f);
+                assertTrue(waterHost.liveMasks.size() >= ds.waterMasks().size());
+                fake.presentAndRelease();
+            }
+            long elapsedUs = (System.nanoTime() - t0) / 1000L;
+            long allocatedKiB = (bean.getThreadAllocatedBytes(tid) - allocBefore) / 1024L;
+            System.out.println("DH_FLIGHT_METRIC elapsedUs=" + elapsedUs
+                    + " allocatedKiB=" + allocatedKiB
+                    + " builds=" + ds.buildCount()
+                    + " waterMaskAllocs=" + waterHost.createdMasks
+                    + " waterPosAllocs=" + waterHost.posAllocs);
+
+            // Simulate dimension switch / reload cleanup -> all native & GL handles return to 0.
+            fake.scene.clearWorld(noopHost, false);
+            assertEquals(0, ds.residentQuads());
+            assertEquals(0, ds.cachedTileCount());
+            assertTrue(waterHost.liveMasks.isEmpty(), "All water mask VBOs must be freed on reset");
+            assertEquals(waterHost.posAllocs, waterHost.posFrees, "Reusable water position buffer must be freed on reset");
+            assertTrue(fake.activeInstances.isEmpty(), "All native instances must be removed on reset");
+            assertTrue(fake.liveMeshes.isEmpty(), "All native meshes must be destroyed on clearWorld");
+        }
+    }
+
+    @Test
+    void rebuildQueuePrioritizesNearestWithDeterministicTieBreakAndNoSmallWaterStarvation() {
+        var fake = new com.nvidia.rtxremix.core.FakeRendererScene(true);
+        try (var indices = new com.nvidia.rtxremix.core.QuadIndexBuffer(ByteBuffer::allocateDirect, b -> {})) {
+            var uploader = new com.nvidia.rtxremix.core.MeshUploader(indices, ByteBuffer::allocateDirect, b -> {});
+            var waterHost = new RecordingWaterHost(fake.scene);
+            // Budget allows 6 quads per frame: Frame 1 builds nearWater (4) + equalDistA (4 -> 8 >= 6),
+            // leaving equalDistB (4) and farLand (10) for Frame 2.
+            var ds = new DistantScene(fake.scene, uploader, waterHost, 10_000, 6);
+            var cam = cameraAt(8, 100, 8);
+            byte[] farLand = makeTileData(10, 0, 0, 32, 0, 32);
+            byte[] nearWater = makeTileData(0, 4, 0, 32, 0, 32);
+            byte[] equalDistA = makeTileData(4, 0, 0, 32, 0, 32);
+            byte[] equalDistB = makeTileData(0, 4, 0, 32, 0, 32);
+
+            // Capture far land BEFORE near water -> nearest-first must still build nearWater first!
+            // Both equalDistA (x=-304, center -272 -> dist 280) and equalDistB (x=256, center 288 -> dist 280) are equidistant.
+            ds.begin();
+            ds.capture(farLand, 512, 0, 0);
+            ds.capture(equalDistB, 256, 0, 0);
+            ds.capture(equalDistA, -304, 0, 0);
+            ds.capture(nearWater, 160, 0, 0);
+            assertTrue(ds.draw(cam, 8, waterHost, null));
+            assertEquals(1, ds.waterMasks().size(), "Nearest small water tile must build before farther land");
+            assertEquals(2, ds.shownTileCount(), "Frame 1 builds nearWater + deterministic first equal-distance tile");
+
+            // Next frame completes second equal-distance water tile without starving small water.
+            ds.begin();
+            ds.capture(farLand, 512, 0, 0);
+            ds.capture(equalDistB, 256, 0, 0);
+            ds.capture(equalDistA, -304, 0, 0);
+            ds.capture(nearWater, 160, 0, 0);
+            assertTrue(ds.draw(cam, 8, waterHost, null));
+            assertEquals(2, ds.waterMasks().size(), "Equal-distance small water tile must not starve");
         }
     }
 }
