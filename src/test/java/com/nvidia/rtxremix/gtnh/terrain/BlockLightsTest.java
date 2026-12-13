@@ -305,6 +305,21 @@ class BlockLightsTest {
         assertTrue(lights.beginFrame(52.1, 64, 50, 1024, 0), "2-block move triggers indicator re-selection");
     }
 
+    @Test
+    void microblockOnlySectionProvidesMutableLampsListForFaceEmitters() {
+        var empty = BlockLights.sectionLighting(null, null, null);
+        assertTrue(empty.lamps().isEmpty());
+        assertTrue(empty.microblocks().isEmpty());
+
+        var part = new MicroblockLights.Part(1, null, null, null,
+                new ModLampColors.Fixture(BlockLightColor.NEUTRAL, 15, -1, 1), false);
+        var lighting = BlockLights.sectionLighting(null, null, java.util.Map.of(0, List.of(part)));
+        assertTrue(lighting.lamps().isEmpty());
+        var added = new BlockLights.Source(0, 64, 0, 15, BlockLights.Emitter.MICROBLOCK_FACE, 1, true);
+        lighting.lamps().add(added);
+        assertEquals(List.of(added), lighting.lamps());
+    }
+
     private static BlockLights.Candidate light(int x, int y, int z, double distanceSquared) {
         return new BlockLights.Candidate(new BlockLights.Source(x, y, z, 14, BlockLights.Emitter.TORCH, 5, false),
                 distanceSquared);

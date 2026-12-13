@@ -8,6 +8,7 @@
   2. `14beee6` — *Cache static distant water depth masks and align reduced-depth ray center*（Task B）
   3. `9f44e94` — *Eliminate DH flight Piece allocations, sort only rebuild queue, and reuse scratch buffers*（Task C）
   4. `cd4eacf` — *Eliminate redundant per-entity FBO checks, GL state round-trips, and TerrainScene upload scans*（Task D）
+  5. **紧急崩溃修复（同步进本分支）**：`BlockLights.java`（源自第 7 版 `7281f6f` 并带入第 9 版 `87b55a4`）当区块含 Forge Multipart/microblock 发光件但尚无普通方块光源时返回不可变 `List.of()`，导致 `TerrainFaceLayers.splitDecorativeFaces:123` 调用 `lighting.lamps().add(...)` 抛 `UnsupportedOperationException`、触发 RTX Remix 自毁并随后在 `SDL3.dll`/`USER32.dll` 事件泵触发 `EXCEPTION_ACCESS_VIOLATION (0xc0000005)`；现已修复并新增单测回归（291/291 JVM 单测 + RTX 5070 离屏探针通过）。
 - **上游参考与差异分类（按 `AGENTS.md`）**：
   - **Upstream Reference**：NVIDIA `rtx-remix-minecraft` `main` `40584e2c5b849806b9c63341bac8b919dbe71b93`（发行配对 `v0.1.1` `7d2ba9f18415a6b518b9824a3b8faa79da0d96ac` / Runtime `a00da12a` / C API `0.16.1`）；GTNH `Angelica` `2.2.43` `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`（Celeritas `2.5.14-GTNH`）；`DistantHorizons` Forge17 `preview8-rple-biomes`。
   - **Reference Files**：上游 `ColumnPublicationOrchestrator.java#submitDirtyBuilds`、`TerrainAssetRetirementQueue`、`WorldRendererMixin#rtxremix$skipVanillaTerrainLayer`；本地 `DistantScene.java`、`GeometryDepthMask.java`、`TerrainComposite.java`、`RemixSession.java`、`TerrainScene.java`。

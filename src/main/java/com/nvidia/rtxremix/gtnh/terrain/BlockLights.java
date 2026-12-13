@@ -166,8 +166,19 @@ final class BlockLights {
                 }
             }
         }
-        if (lights == null && decorative == null && microblocks == null) return SectionLighting.EMPTY;
-        return new SectionLighting(lights == null ? List.of() : lights,
+        return sectionLighting(lights, decorative, microblocks);
+    }
+
+    static SectionLighting sectionLighting(List<Source> lights, Map<Integer, ModLampColors.Fixture> decorative,
+            Map<Integer, List<MicroblockLights.Part>> microblocks) {
+        if ((lights == null || lights.isEmpty()) && (decorative == null || decorative.isEmpty())
+                && (microblocks == null || microblocks.isEmpty())) {
+            return SectionLighting.EMPTY;
+        }
+        // TerrainFaceLayers.splitDecorativeFaces appends microblock face emitters to lighting.lamps().
+        List<Source> mutableLamps = lights != null ? lights
+                : (microblocks != null && !microblocks.isEmpty() ? new ArrayList<>() : List.of());
+        return new SectionLighting(mutableLamps,
                 decorative == null ? Map.of() : decorative,
                 microblocks == null ? Map.of() : microblocks);
     }

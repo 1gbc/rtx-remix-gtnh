@@ -9,6 +9,7 @@
   2. **Task B · `14beee6`** — *Cache static distant water depth masks and align reduced-depth ray center*
   3. **Task C · `9f44e94`** — *Eliminate DH flight Piece allocations, sort only rebuild queue, and reuse scratch buffers*
   4. **Task D · `cd4eacf`** — *Eliminate redundant per-entity FBO checks, GL state round-trips, and TerrainScene upload scans*
+  5. **Crash Hotfix** — `BlockLights.sectionLighting` 为仅含 microblock 发光件的区块提供可变 `ArrayList`（修复第 7 版 `7281f6f` 引入、并在第 9 版 `87b55a4` 复现的 `UnsupportedOperationException` → `GlInterop` 销毁 → `SDL3/USER32` 悬空钩子 `0xc0000005` 崩溃，新增 `BlockLightsTest.microblockOnlySectionProvidesMutableLampsListForFaceEmitters`，总计 **291/291** JVM 单测 + 离屏探针全通过）
 - **验证命令与结果**：
   - `powershell -ExecutionPolicy Bypass -File ./.local/Run-DhChecks.ps1` → **`EXIT=0`**
   - **JVM 单元测试**：**290/290 全部通过**（`root=200`, `:renderer-core=90`，0 fail / 0 err；较 283 基线新增 7 项确定性 DH 回归与飞行基准测试）
