@@ -839,7 +839,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                     * (1f - minecraft.theWorld.getRainStrength(frame.partialTicks()));
             composite.distantLayers(camera.parameters(), lodChunks * 16f, sunX, sunY, sunZ, sunlight);
             if (distantScene.draw(camera, lodChunks, terrain, minecraft.theWorld)) {
-                composite.distantRtx(lodChunks * 16f);
+                var rim = distantScene.rim();
+                composite.distantRtx(lodChunks * 16f, (float)(rim.cx - camera.eyeX()),
+                        (float)(rim.cz - camera.eyeZ()), rim.land, rim.water);
                 distantDrawn = true;
             }
         } else {

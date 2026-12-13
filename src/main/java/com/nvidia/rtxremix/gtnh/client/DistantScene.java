@@ -35,7 +35,8 @@ final class DistantScene {
     private final List<Tile> visible = new ArrayList<>();
     private Material ground;
     private int frame, resident, logged;
-    private int lastOriginX = Integer.MIN_VALUE, lastOriginZ = Integer.MIN_VALUE;
+    private final List<Tile> shown = new ArrayList<>();
+    private final Rim rim = new Rim();
     private boolean failed;
 
     private static final class Tile {
@@ -43,6 +44,8 @@ final class DistantScene {
         final int x,y,z;
         int maxX, maxZ;
         int seen, quads, wet, clipX, clipZ, radius, required;
+        int cell;
+        long landCells, waterCells;
         Mesh mesh;
 
         Tile(byte[] data, int x, int y, int z) {
@@ -89,14 +92,21 @@ final class DistantScene {
         cache.clear();
         visible.clear();
         resident = logged = 0;
-        lastOriginX = lastOriginZ = Integer.MIN_VALUE;
+        shown.clear();
         failed = false;
     }
 
     void hideAll() {
-        for (Tile tile : cache.values()) {
-            if (tile.mesh != null && tile.mesh.available()) tile.mesh.hide();
+        hidePrevious(true);
+    }
+
+    private void hidePrevious(boolean all) {
+        // Retained Remix instances outlive DH's draw list, even at a fixed origin.
+        for (int i = 0; i < shown.size(); i++) {
+            Tile tile = shown.get(i);
+            if ((all || tile.seen != frame) && tile.mesh != null && tile.mesh.available()) tile.mesh.hide();
         }
+        shown.clear();
     }
 
     private void release(Tile tile) {
@@ -121,6 +131,7 @@ final class DistantScene {
     }
 
     boolean draw(SceneCamera camera, int chunks, TerrainScene terrain, World world) {
+        hidePrevious(failed);
         if (failed || visible.isEmpty()) return false;
         int cx = ((int)Math.floor(camera.eyeX()) >> 4) * 16 + 8;
         int cz = ((int)Math.floor(camera.eyeZ()) >> 4) * 16 + 8;
@@ -141,13 +152,7 @@ final class DistantScene {
                     tileDistanceSq(b.x, b.z, b.maxX, b.maxZ, cx, cz)));
         }
         int originX = camera.originX(), originZ = camera.originZ();
-        if (originX != lastOriginX || originZ != lastOriginZ) {
-            for (Tile tile : cache.values()) {
-                if (tile.seen != frame && tile.mesh != null && tile.mesh.available()) tile.mesh.hide();
-            }
-            lastOriginX = originX;
-            lastOriginZ = originZ;
-        }
+        rim.begin(cx, cz, radius);
         int uploaded = 0, drawn = 0, wet = 0;
         try {
             for (int i = 0, n = visible.size(); i < n; i++) {
@@ -164,6 +169,8 @@ final class DistantScene {
                 placement.setTranslation(tile.x - originX, tile.y, tile.z - originZ);
                 tile.mesh.show(placement, InstanceCategoryBit.IGNORE_BAKED_LIGHTING, terrain.distantBlend(),
                         originX, originZ);
+                shown.add(tile);
+                rim.include(tile.x, tile.z, tile.cell, tile.landCells, tile.waterCells);
                 drawn += tile.quads;
                 wet += tile.wet;
             }
@@ -174,8 +181,12 @@ final class DistantScene {
             }
         } catch (RuntimeException | LinkageError error) {
             failed = true;
+            for (Tile tile : visible) {
+                if (tile.mesh != null && tile.mesh.available()) tile.mesh.hide();
+            }
             hideAll();
             RemixClient.LOG.warn("RTX Remix DH mesh submission disabled for this world", error);
+            return false;
         }
         return drawn > 0;
     }
@@ -191,6 +202,54 @@ final class DistantScene {
     }
 
     record Piece(int base, int x0, int x1, int z0, int z1) {}
+
+    // Eight by eight cells per cached mesh, after clipping. Only used for deciding
+    // whether to feather the near side. The far pixel still needs a real depth match.
+    static long cells(List<Piece> faces, int cell) {
+        long bits = 0;
+        for (int i = 0; i < faces.size(); i++) {
+            Piece p = faces.get(i);
+            if (p.x0 >= p.x1 || p.z0 >= p.z1) continue;
+            int first = p.x0 / cell, end = (p.x1 - 1) / cell + 1;
+            long row = (1L << end) - (1L << first);
+            for (int z = p.z0 / cell; z <= (p.z1 - 1) / cell; z++) bits |= row << (8 * z);
+        }
+        return bits;
+    }
+
+    Rim rim() { return rim; }
+
+    static final class Rim {
+        private final int[] x = new int[64], z = new int[64];
+        private int radius;
+        int cx, cz;
+        long land, water;
+
+        void begin(int centerX, int centerZ, int r) {
+            land = water = 0;
+            if (cx == centerX && cz == centerZ && radius == r) return;
+            cx = centerX;
+            cz = centerZ;
+            radius = r;
+            for (int i = 0; i < 64; i++) {
+                double angle = (i + 0.5) * (Math.PI / 32);
+                x[i] = cx + (int)Math.floor(Math.cos(angle) * (r + CIRCLE_CLIP_STEP));
+                z[i] = cz + (int)Math.floor(Math.sin(angle) * (r + CIRCLE_CLIP_STEP));
+            }
+        }
+
+        void include(int tx, int tz, int cell, long solid, long wet) {
+            int reach = radius + CIRCLE_CLIP_STEP;
+            if (tx > cx + reach || tz > cz + reach || tx + cell*8 <= cx - reach || tz + cell*8 <= cz - reach) return;
+            for (int i = 0; i < 64; i++) {
+                int dx = x[i] - tx, dz = z[i] - tz;
+                if (dx < 0 || dz < 0 || dx >= cell*8 || dz >= cell*8) continue;
+                long bit = 1L << (dx / cell + 8 * (dz / cell));
+                if ((solid & bit) != 0) land |= 1L << i;
+                if ((wet & bit) != 0) water |= 1L << i;
+            }
+        }
+    }
 
     // DH merges coplanar faces. Cut out only the cylindrical hole owned by host chunks
     // so diagonal corners outside Angelica's circular render distance stay ray-traced.
@@ -322,6 +381,9 @@ final class DistantScene {
             return;
         }
         if (solid + liquid > 0) {
+            tile.cell = Math.max(CIRCLE_CLIP_STEP, (Math.max(tile.maxX, tile.maxZ) + 7) / 8);
+            tile.landCells = cells(land, tile.cell);
+            tile.waterCells = cells(lake, tile.cell) | cells(coldLake, tile.cell) | cells(swampLake, tile.cell);
             if (ground == null) ground = material(0x44484c4f440001L, 1,1,1,0.90f);
             var surfaces = new ArrayList<MeshUploader.Source>(4);
             if (solid > 0) surfaces.add(surface(data,land,ground,null));

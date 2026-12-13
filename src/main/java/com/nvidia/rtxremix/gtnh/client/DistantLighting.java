@@ -151,7 +151,8 @@ public final class DistantLighting {
                         // SkyAtmosphere's longitude, top hemisphere and display transform.
                         const float pi = 3.14159265;
                         float height = float(textureSize(remixDome, 0).y);
-                        vec2 coord = vec2((atan(reflected.z,-reflected.x) + 0.5*pi) / (2.0*pi),
+                        vec2 coord = vec2(dot(reflected.xz,reflected.xz) < 1e-10 ? 0.25
+                                          : (atan(reflected.z,-reflected.x) + 0.5*pi) / (2.0*pi),
                                           acos(clamp(reflected.y,0.0,1.0)) * (height-1.0) / (height*pi));
                         vec3 hdr = max(textureLod(remixDome,coord,0.0).rgb, vec3(0.0));
                         sky = pow(hdr / (0.65 + hdr), vec3(1.0/2.2));
@@ -188,7 +189,8 @@ public final class DistantLighting {
                     const float pi = 3.14159265;
                     float height = float(textureSize(remixDome, 0).y);
                     vec3 hemi = normalize(vec3(normal.x * 0.55, max(0.28, normal.y * 0.65 + 0.45), normal.z * 0.55));
-                    vec2 coord = vec2((atan(hemi.z,-hemi.x) + 0.5*pi) / (2.0*pi),
+                    vec2 coord = vec2(dot(hemi.xz,hemi.xz) < 1e-10 ? 0.25
+                                      : (atan(hemi.z,-hemi.x) + 0.5*pi) / (2.0*pi),
                                       acos(clamp(hemi.y,0.0,1.0)) * (height-1.0) / (height*pi));
                     vec3 dome = max(textureLod(remixDome, coord, 0.0).rgb, vec3(0.0));
                     skyAmbient = mix(skyAmbient, max(dome * 0.62, vec3(0.07, 0.09, 0.14) * night), 0.85);

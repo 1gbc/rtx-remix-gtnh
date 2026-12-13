@@ -8,6 +8,27 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class DistantSceneTest {
     @Test
+    void onlyDrawnSurfaceCellsCoverTheirOwnPartOfTheRim() {
+        var rim = new DistantScene.Rim();
+        rim.begin(-128, 64, 128);
+        long land = DistantScene.cells(java.util.List.of(
+                new DistantScene.Piece(0, 0, 16, 0, 8), new DistantScene.Piece(1, 20, 20, 0, 64)), 8);
+        assertEquals(3L, land);
+        assertEquals(Long.MIN_VALUE, DistantScene.cells(java.util.List.of(
+                new DistantScene.Piece(0, 56, 64, 56, 64)), 8));
+        rim.include(0, 64, 8, land, 0L);
+        rim.include(0, 0, 8, 0L, -1L);
+        assertEquals(1L, rim.land);
+        assertTrue(rim.water < 0);
+        assertEquals(0L, rim.water & rim.land);
+        rim.begin(-128, 64, 128);
+        assertEquals(0L, rim.water | rim.land);
+        rim.begin(-256, 64, 128);
+        rim.include(0, 64, 8, -1L, -1L);
+        assertEquals(0L, rim.land | rim.water);
+    }
+
+    @Test
     void autumnLeavesKeepTheirRedChannelInRemix() {
         var bytes = ByteBuffer.wrap(new byte[]{(byte) 0xd4, 0x68, 0x19, (byte) 0xff});
         assertEquals(0xffd46819, DistantScene.opaqueArgb(bytes.order(ByteOrder.LITTLE_ENDIAN).getInt()));

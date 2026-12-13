@@ -721,3 +721,11 @@ DH 雾色适配同属 E 类。检查 `GlDhFogShader.onApplyUniforms` 对 `DhApiF
 - **Tests** DistantSceneTest 验证交界、角落及负坐标，RenderOwnershipProbe 验证远侧光照收敛、宿主深度与覆盖物。实机记录见 BENCHMARKS.md，交叉审查待完成。
 
 DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属性传入 vert.vert 的 color。对照本地 GodforgeScene 的 RGBA 到 ARGB 转换及 HardcodedVertex.writeTo，修正 DistantScene 的红蓝顺序，仅用于不透明面。
+
+### Gemini 7 基线与 DH 可见性修复（2026-12-13）
+
+- **Upstream Reference**　NVIDIAGameWorks/rtx-remix-minecraft main aa66389ca5bcabfb5cfaed12b9ce3f6c05cfaa19 和 v0.1.1 7d2ba9f18415a6b518b9824a3b8faa79da0d96ac，配对 Runtime a00da12a。独立核对公开 dxvk-remix d454fd0814f84cfd92390469da998732fea20c02，GTNewHorizons/Angelica 2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6。Forge17 DH preview8-rple-biomes JAR 的 SHA-256 仍为 AFCBA9CB1A0B54AF327DD10F7B6D3EEA7E4D0DA391B100BCD25F8C95DB3DAB1A。
+- **Reference Files**　两版 minecraft/mixin/WorldRendererMixin.rtxremix$skipVanillaTerrainLayer，main 的 renderer-core 下 asset/RemixMeshStore、terrain/ChunkManager 和 entity/RemixEntitySubmitter。公开 public/include/remix/remix_c.h 的 DrawInstance 和持久实例接口。Angelica early/celeritas/terrain/MixinRenderGlobal.sortAndRender 和上文 DH 的 GlDhMetaRenderer 颜色与深度出口。
+- **Porting Strategy**　B 类保留 7281f6f 的分区与实体缓存、批量形状遮罩、直接输出和远景网格。DistantScene 在提交前按上一帧显示列表隐藏本帧缺席的实例，独立保留上传缓存。保留圆形裁剪、分层水材质、近处优先和 RTX 命中颜色。
+- **Required Differences**　E 类。上游直接跳过原版地形，Forge17 同时有宿主、DH 与 RTX 三套深度。离屏复现一个 126.5 格邻点覆盖 85 格前景，以及天空漏射把墙面 0.9 深度写为 1。按当前像素视深判定，低分辨率只允许连续坡度估计。直接输出在墙面漏射时保留深度，原分辨率有宿主颜色时也保留颜色。64 个方向的陆地和水面覆盖只影响接缝渐变。待统一可见性与深度来源后可移除该桥接。
+- **Tests**　DistantSceneTest、RenderOwnershipProbe 与存档副本结果见 BENCHMARKS.md。Codex 已复核 Gemini 基线并修正上述两项复现问题，后续修改待独立复核。

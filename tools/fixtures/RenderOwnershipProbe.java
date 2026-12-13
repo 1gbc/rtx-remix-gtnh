@@ -404,14 +404,20 @@ final class RenderOwnershipProbe {
                     composite.distantColor(farColor);
                     composite.distantLayers(CameraInfoParameterizedEXT.builder().forward(0,-0.28f,0.96f)
                             .right(1,0,0).up(0,0.96f,0.28f).build(), 0.16f, 0, 1, 0, 1);
-                    composite.distantRtx(0f);
+                    composite.distantRtx(0f, 0f, 0f, 0L, 0L);
                     colors(hostColor, mixedHost);
                     require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
                             machines, 0, null, true, true, state, false), "DH fallback water transition");
                     require(readColor(1) != RTX && readColor(1) != HOST_BLEND && readColor(2) == RTX
                             && readColor(9) == HOST_OVERLAY && Math.abs(readDepth(1) - WATER) < 1e-6f,
                             "DH fallback blend must preserve unmatched water, overlay and host depth");
-                    composite.distantRtx(0.16f);
+                    composite.distantRtx(0.16f, 0f, 0f, -1L, 1L);
+                    colors(hostColor, mixedHost);
+                    require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                            machines, 0, null, true, true, state, false) && readColor(1) != RTX
+                            && readColor(2) == RTX && readColor(9) == HOST_OVERLAY,
+                            "land and unrelated water sectors do not disable local water fallback");
+                    composite.distantRtx(0.16f, 0f, 0f, 0L, -1L);
                     colors(hostColor, mixedHost);
                     require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
                             machines, 0, null, true, true, state, false), "DH RTX water seam");
@@ -1118,6 +1124,29 @@ final class RenderOwnershipProbe {
                     && glGetInteger64i(GL_SHADER_STORAGE_BUFFER_START, 0) == 128
                     && glGetInteger64i(GL_SHADER_STORAGE_BUFFER_SIZE, 0) == 64, "proof restores the host buffer range");
 
+            for (var preview : new TerrainComposite.TerrainPreview[] {
+                    TerrainComposite.TerrainPreview.COVERED_WITH_COLOR, TerrainComposite.TerrainPreview.DEPTH_ONLY}) {
+                colors(hostColor, host);
+                depths(hostDepth, raster);
+                traced[0] = 1f;
+                depths(rayDepth, traced);
+                composite.discardTerrainPreview();
+                composite.markDistantTerrain(target);
+                composite.captureTerrainPreview(target, preview);
+                require(composite.checkpointLateRaster(target), "miss checkpoint");
+                require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false,
+                        0, 0, null, true, true, null, false, direct), "host solid, ray sky");
+                require(Math.abs(readDepth(0) - OPAQUE) < 1e-6f && readColor(1) == RTX
+                        && readColor(0) == (preview == TerrainComposite.TerrainPreview.DEPTH_ONLY ? RTX : HOST_BACKGROUND),
+                        "sky miss preserves wall depth and available host color " + preview);
+            }
+            composite.discardTerrainPreview();
+            traced[0] = 0.4f;
+            depths(rayDepth, traced);
+            colors(hostColor, host);
+            depths(hostDepth, raster);
+            composite.captureTerrainPreview(target);
+            require(composite.checkpointLateRaster(target), "restore direct checkpoint");
             // The same distant opaque surface must keep its fog when switching output modes.
             glClearTexImage(sky, 0, GL_RGBA, GL_FLOAT, stack.floats(1f, 1f, 1f, 1f));
             float near = 0.05f, far = 256f;
@@ -1258,7 +1287,7 @@ final class RenderOwnershipProbe {
                 composite.distantColor(dhColor);
                 composite.distantLayers(CameraInfoParameterizedEXT.builder().forward(0, 0, 1)
                         .right(1, 0, 0).up(0, 1, 0).build(), 160f, 0, -0.5f, 1, 0);
-                composite.distantRtx(160f);
+                composite.distantRtx(160f, 0f, 0f, -1L, -1L);
                 composite.setRemixFarPlane(remixFar);
                 Arrays.fill(reduced, nearRemixDepth);
                 reduced[9] = mountainRemixDepth; // Maps to pixel WIDTH - 3 (18.5/21 * 11 = 9.69)
@@ -1272,6 +1301,29 @@ final class RenderOwnershipProbe {
                         "distant DH mountain at 600m beyond host far plane stays RTX-lit");
                 require(readColor(WIDTH - 1) == HOST_BACKGROUND,
                         "open sky stays host sky under extended Remix far plane");
+                Arrays.fill(raster, nearHostDepth);
+                float[] nativeHits = new float[WIDTH];
+                Arrays.fill(nativeHits, nearRemixDepth);
+                nativeHits[0] = mountainRemixDepth;
+                depths(rayDepth, nativeHits);
+                Arrays.fill(lodD, 1f / 40f);
+                depths(dhDepth, lodD);
+                composite.distantLayers(CameraInfoParameterizedEXT.builder().forward(0, 0, 1)
+                        .right(1, 0, 0).up(0, 1, 0).build(), 40f, 0, -1, 0, 0);
+                for (long land : new long[]{1L, -1L}) {
+                    colors(hostColor, host);
+                    depths(hostDepth, raster);
+                    composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.COVERED_WITH_COLOR);
+                    require(composite.checkpointLateRaster(target), "native rim checkpoint");
+                    composite.distantRtx(40f, 0f, 0f, land, -1L);
+                    require(composite.drawTerrain(target, rayColor, rayDepth, dhNear, hostFar, false, 0, 0, null,
+                            true, true, null, false, direct), "native land seam");
+                    require(readColor(0) == HOST_BACKGROUND && Math.abs(readDepth(0) - nearHostDepth) < 1e-6f,
+                            "beyond-far ray must not clear host wall");
+                    require(readColor(WIDTH / 2) == (land == -1L ? RTX : HOST_BLEND),
+                            "direct land transition follows local geometry independently of water");
+                }
+                depths(rayDepth, traced);
             } finally {
                 glDeleteTextures(new int[]{dhColor, dhDepth});
             }
@@ -1871,7 +1923,7 @@ final class RenderOwnershipProbe {
             require(readColor(9) == RTX && readColor(11) == HOST_BACKGROUND
                     && Math.abs((readColor(10) >> 16) - 134) <= 2, "DH follows output depth at reduced resolution");
             composite.distantDepth(rtxDepth, -(256f + 0.05f) / (256f - 0.05f), -25.6f / (256f - 0.05f), false);
-            composite.distantRtx(100f);
+            composite.distantRtx(100f, 0f, 0f, -1L, -1L);
             colors(hostColor, host);
             require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
                     0, 0, null, false, true, null, false) && readColor(10) == RTX && readColor(11) == RTX,
@@ -1882,7 +1934,7 @@ final class RenderOwnershipProbe {
             colors(hostColor, host);
             composite.markDistantTerrain(target);
             composite.distantDepth(rtxDepth, -(256f + 0.05f) / (256f - 0.05f), -25.6f / (256f - 0.05f), false);
-            composite.distantRtx(100f);
+            composite.distantRtx(100f, 0f, 0f, -1L, -1L);
             composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.COVERED_WITH_COLOR);
             host[12] = HOST_OVERLAY;
             colors(hostColor, host);
@@ -1933,6 +1985,35 @@ final class RenderOwnershipProbe {
                         0, 0, null, false, true, null, false) && readColor(11) == HOST_BLEND
                         && readColor(12) == HOST_OVERLAY && readDepth(11) == 1f,
                         "closer DH surface supplies its own color when the traced mesh is incomplete");
+                int fullLod = texture(GL_R32F);
+                try {
+                    float[] samples = new float[WIDTH];
+                    composite.distantDepth(fullLod, 0.0052059665f, 7.539045f, true);
+                    Arrays.fill(grazingDepth, 0.9998f);
+                    depths(lowResolutionDepth, grazingDepth);
+                    for (int depth : new int[]{rtxDepth, lowResolutionDepth}) {
+                        for (int neighbor : new int[]{10, 12}) {
+                            Arrays.fill(samples, 7.539045f / 85f - 0.0052059665f);
+                            samples[neighbor] = 7.539045f / viewZ - 0.0052059665f;
+                            depths(fullLod, samples);
+                            colors(hostColor, host);
+                            require(composite.drawTerrain(target, rtxColor, depth, 0.05f, 256f, false,
+                                    0, 0, null, false, true, null, false) && readColor(11) == HOST_BLEND
+                                    && readColor(12) == HOST_OVERLAY && readDepth(11) == 1f,
+                                    "one adjacent far hit cannot overwrite a foreground DH silhouette");
+                        }
+                    }
+                    // Ray 6 of 11 falls 10/11 of a DH pixel to the right of pixel 11 of 21.
+                    for (int i = 0; i < WIDTH; i++)
+                        samples[i] = 7.539045f / (viewZ - 3f + (i - 11) * 3.3f) - 0.0052059665f;
+                    depths(fullLod, samples);
+                    colors(hostColor, host);
+                    require(composite.drawTerrain(target, rtxColor, lowResolutionDepth, 0.05f, 256f, false,
+                            0, 0, null, false, true, null, false) && readColor(11) == RTX,
+                            "reduced ray still owns continuous sloped DH land");
+                } finally {
+                    glDeleteTextures(fullLod);
+                }
             } finally {
                 glDeleteTextures(lodColor);
             }
