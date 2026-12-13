@@ -720,7 +720,14 @@ final class TerrainComposite implements AutoCloseable {
                     ivec2 ray = ivec2(pixel.x, textureSize(remixColor, 0).y - pixel.y - 1);
                     vec3 rgb = texelFetch(remixColor, ray, 0).rgb;
                     bool nativeDepth = all(equal(textureSize(remixDepth, 0), textureSize(remixColor, 0)));
-                    float rayDepthRaw = nativeDepth ? texelFetch(remixDepth, ray, 0).r : texture(remixDepth, tracedUv).r;
+                    // Match DirectFrameProof exactly, including odd DLSS dimensions and flipped Y.
+                    if (earlyPass0 && !nativeDepth) {
+                        ivec2 depthSize = textureSize(remixDepth, 0);
+                        ivec2 mapped = clamp(ivec2((vec2(pixel) + 0.5) * vec2(depthSize) / vec2(textureSize(remixColor, 0))),
+                                ivec2(0), depthSize - 1);
+                        ray = ivec2(mapped.x, depthSize.y - mapped.y - 1);
+                    }
+                    float rayDepthRaw = nativeDepth || earlyPass0 ? texelFetch(remixDepth, ray, 0).r : texture(remixDepth, tracedUv).r;
                     float rayDepth = hostDepthFromRemix(rayDepthRaw);
                     float hostDepth = earlyPass0 ? rayDepth : texelFetch(terrainDepth, pixel, 0).r;
                     if (!earlyPass0 && lodRadius > 0.0 && !surface(hostDepth)) {
@@ -1694,7 +1701,7 @@ final class TerrainComposite implements AutoCloseable {
         boolean nativeDirectDepth = direct && (early
                 || (glGetTextureLevelParameteri(depth, 0, GL_TEXTURE_WIDTH) == width
                         && glGetTextureLevelParameteri(depth, 0, GL_TEXTURE_HEIGHT) == height));
-        boolean allowReducedDirectDepth = !early && terrainPreview != TerrainPreview.UNVERIFIED;
+        boolean allowReducedDirectDepth = early || terrainPreview != TerrainPreview.UNVERIFIED;
         if (direct) usedUnits |= (1 << SECTION_TEXTURE_UNIT);
         boolean seedDepth = candidateSeed && standardClip;
         boolean writeDepth = leaves != 0 || seedDepth || (direct && (early || nativeDirectDepth));

@@ -322,3 +322,11 @@ Angelica 2.2.43 下验证了 DH 64 区块的河谷场景。支持低分辨率深
 ### DH 远水遮罩（2026-12-13）
 
 DistantScene 必须标注 Lwjgl3Aware，否则 GTNH 会把 MemoryUtil 重写到不存在的 lwjglx 包。首轮实机日志证实该问题，补上声明后重新验证。独立遮罩适用于已上传的 DH 顶面。未提交、超预算、无可见水面的区域仍有回退。额外的遮罩绘制和缓存有开销，尚未单独测量。
+
+## Angelica Pass 0 多对象范围（2026-12-13）
+
+默认启用 pass0Entities、pass0BasicMachines、pass0ReducedDepth。分别使用 JVM 参数 -Drtxremix.gtnh.pass0Entities=false、-Drtxremix.gtnh.pass0BasicMachines=false、-Drtxremix.gtnh.pass0ReducedDepth=false 关闭。关闭实体提前提交后仍有原有的普通采集路径。
+
+适用范围为第一人称、区段已完整覆盖且无透明绘制的场景。当前适配成年无鞍猪、成年牛、独立普通箱、陷阱箱、末影箱和由地形覆盖且没有 IMTERenderer 的 GT MTEBasicMachine 派生类。幼体、乘骑、受伤、隐身、特殊效果、双箱、额外 TESR 和其他未验证对象保留宿主路径。场景检查使用已加载列表，视野外对象也可能阻止提前输出。实体和方块实体列表各限 128 个候选。未接管任意自定义 GL 绘制。
+
+DLSS 要求输出颜色与目标同尺寸，主深度各轴至少为输出的一半，允许等比舍入。低分辨率提前接管仅对已提前提交对象的无 DH 场景生效，空场景保留现有完整宿主深度的后期直出。GPU 验证检查完整写入和深度有效性，无法还原子像素几何；近处运动轮廓和细杆遮挡仍需在实际基地复查。

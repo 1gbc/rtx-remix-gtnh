@@ -176,7 +176,7 @@ final class WorldEntityCapture {
                 viewModel ? InstanceCategoryBit.VIEW_MODEL : 0, receipt);
     }
 
-    boolean captureEarlyPigPart(Object owner, int texture, CapturedEntityGeometry geometry, Matrix4fc pose,
+    boolean captureEarlyPart(Object owner, int texture, CapturedEntityGeometry geometry, Matrix4fc pose,
             SceneCamera camera) {
         return submitter.capture(owner, new Surface(texture, null, new EntitySurface(26, false)), geometry,
                 pose, camera.originX(), camera.originZ());

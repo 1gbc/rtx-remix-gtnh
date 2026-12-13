@@ -98,9 +98,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private final ChestScene chests;
     private final GodforgeScene godforge;
     private final WorldEntityCapture worldEntities;
-    private static final boolean DIRECT_ENTITIES = Boolean.getBoolean("rtxremix.gtnh.pass0Entities");
+    private static final boolean DIRECT_ENTITIES = RemixClient.booleanProperty("rtxremix.gtnh.pass0Entities", true);
+    private static final boolean REDUCED_PASS0 = RemixClient.booleanProperty("rtxremix.gtnh.pass0ReducedDepth", true);
     private static final boolean PROBE_EARLY_ENTITIES = Boolean.getBoolean("rtxremix.gtnh.probeEarlyEntities");
-    private final EarlyEntityProbe earlyProbe = DIRECT_ENTITIES || PROBE_EARLY_ENTITIES
+    private final EarlyEntityProbe earlyProbe = RemixClient.angelicaLoaded() && (DIRECT_ENTITIES || PROBE_EARLY_ENTITIES)
             ? new EarlyEntityProbe() : null;
     private final TessellatorColorHandoff tessellatorColor;
     private final boolean nativePresent;
@@ -141,7 +142,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private long primaryTerrainFrames;
     private long directOutputCandidates;
     private long directOutputHostFallbacks;
-    private long pass0OutputCandidates;
+    private long pass0OutputCandidates, reducedPass0Candidates;
     private boolean pass0Attempted;
     private boolean submittingPass0;
     private boolean stagedEntities;
@@ -611,13 +612,15 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         boolean pass0Eligible = composite.matchedTerrain() && !directOutputFailed && !CAPTURE_FIRST_PERSON
                 && !cameraUnderwater && directTerrainCoverage != null && worldFrame.hasOpaqueCapture()
                 && interop.colorOutputMarked() && composite.canTryPass0()
-                && previousImagesMatchTarget(angelicaDepthOnlyTarget)
+                && pass0Images(angelicaDepthOnlyTarget, outputWidth, outputHeight, traceWidth, traceHeight)
                 && game.gameSettings.thirdPersonView == 0 && game.renderViewEntity == game.thePlayer
                 && supportsAtmosphere(game) && game.theWorld.getRainStrength(primaryTerrainTicks) <= 0f;
+        if (pass0Eligible && (!emptyTranslucency.getAsBoolean()
+                || !directTerrainCoverage.test(terrain::coversOpaqueWithoutOptics))) pass0Eligible = false;
         if (earlyProbe != null && !earlyEntityFailed && entityCaptureReady && worldFrame.hasOpaqueCapture()
                 && (PROBE_EARLY_ENTITIES || pass0Eligible)) {
             try {
-                earlyProbe.capture(game.theWorld, camera, primaryTerrainTicks, worldEntities);
+                earlyProbe.capture(game.theWorld, game.renderViewEntity, camera, primaryTerrainTicks, worldEntities);
             } catch (RuntimeException | LinkageError error) {
                 disableEarlyEntities(error);
             }
@@ -630,11 +633,12 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 break;
             }
         }
-        if (populated && (!DIRECT_ENTITIES || earlyEntityFailed || !entityCaptureReady || !chestCaptureReady)) return;
-        if (!emptyTranslucency.getAsBoolean() || !directTerrainCoverage.test(terrain::coversOpaqueWithoutOptics)) return;
+        if (populated && (!checkEntityLayers() || !entityCaptureReady || !chestCaptureReady)) return;
+        // Empty reduced-depth scenes already have a verified late direct path with exact host depth.
+        if (!populated && !previousImagesMatchTarget(angelicaDepthOnlyTarget)) return;
         if (populated) {
             try {
-                if (!earlyProbe.stage(game.theWorld, game.renderViewEntity, worldEntities, chests, camera)) return;
+                if (!earlyProbe.stage(worldEntities, chests, camera)) return;
             } catch (RuntimeException | LinkageError error) {
                 disableEarlyEntities(error);
                 return;
@@ -995,12 +999,15 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             var params = camera.parameters();
             if (stagedEntities && !earlyProbe.published(entityParts, chestParts)) return false;
             if (terrainSections == 0 || keepHostDepth || preserveLaterRaster
-                    || !imagesMatchTarget(images, target) || !directTerrainCoverage.test(terrain::coversOpaqueWithoutOptics)
+                    || !pass0Images(target, images.width, images.height, images.depthWidth, images.depthHeight)
+                    || (!stagedEntities && (images.depthWidth != target.width() || images.depthHeight != target.height()))
+                    || !directTerrainCoverage.test(terrain::coversOpaqueWithoutOptics)
                     || !composite.drawPass0(target, interop.getTexture(), interop.getDepthTexture(),
                             params.nearPlane, hostFar)) return false;
             if (stagedEntities && earlyProbe.machineScene()) machineCandidates++;
             pass0Target = target;
             pass0OutputCandidates++;
+            if (images.depthWidth != target.width() || images.depthHeight != target.height()) reducedPass0Candidates++;
             compositedFrames++;
             return true;
         }
@@ -1101,9 +1108,17 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 && images.depthWidth > 0 && images.depthHeight > 0;
     }
 
-    private static boolean imagesMatchTarget(InteropInfo images, CompositeDepthFrame.Target target) {
-        return images.width == target.width() && images.height == target.height()
-                && images.depthWidth == target.width() && images.depthHeight == target.height();
+    private boolean pass0Images(CompositeDepthFrame.Target target, int width, int height, int dw, int dh) {
+        return target != null && width == target.width() && height == target.height()
+                && pass0Resolution(width, height, dw, dh, REDUCED_PASS0 && !distantTerrain);
+    }
+
+    static boolean pass0Resolution(int width, int height, int dw, int dh, boolean reduced) {
+        if (dw <= 0 || dh <= 0 || dw > width || dh > height) return false;
+        if (dw == width && dh == height) return true;
+        // Restrict the experimental depth handoff to proportional scales of at least 1/2.
+        return reduced && dw * 2L >= width && dh * 2L >= height
+                && Math.abs((long) dw * height - (long) dh * width) <= Math.max(width, height);
     }
 
     private boolean previousImagesMatchTarget(CompositeDepthFrame.Target target) {
@@ -1308,12 +1323,12 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         RemixClient.LOG.warn("Pass 0 entity experiment unavailable. Keeping host model draws.", error);
     }
 
-    boolean separatePig(Object owner) {
-        return checkEntityLayers() && earlyProbe.separatePig(owner);
+    boolean separateAnimal(Object owner) {
+        return checkEntityLayers() && earlyProbe.separateAnimal(owner);
     }
 
     boolean checkEntityLayers() {
-        return DIRECT_ENTITIES && !earlyEntityFailed;
+        return DIRECT_ENTITIES && earlyProbe != null && !earlyEntityFailed;
     }
 
     boolean drawEntityFallback(ResourceLocation texture, Object layer, Runnable draw) {
@@ -2194,8 +2209,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         primaryTerrainFrames = 0;
         directOutputCandidates = 0;
         directOutputHostFallbacks = 0;
-        pass0OutputCandidates = machineCandidates = conditionalLayers = 0;
+        pass0OutputCandidates = reducedPass0Candidates = machineCandidates = conditionalLayers = 0;
         if (earlyProbe != null) {
+            earlyProbe.reset();
             earlyProbe.invalidate();
             earlyProbe.clearLayers();
         }
@@ -2226,6 +2242,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     void atlasRestitched() {
         if (earlyProbe != null) {
+            earlyProbe.reset();
             earlyProbe.invalidate();
             earlyProbe.clearLayers();
         }
@@ -2408,7 +2425,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private String directOutputStatus() {
         if (!directOutputExperiment) return "";
         return directOutputCandidates + " direct output candidates, "
-                + (ANGELICA_PASS0_HANDOFF ? pass0OutputCandidates + " early pass-0 candidates, " : "")
+                + (ANGELICA_PASS0_HANDOFF ? pass0OutputCandidates + " early pass-0 candidates, reduced=" + reducedPass0Candidates + ", " : "")
                 + (DIRECT_ENTITIES ? "machineCandidates=" + machineCandidates + " gpuLayers=" + conditionalLayers + ", " : "")
                 + directOutputHostFallbacks + " host-only direct output fallbacks, "
                 + (directOutputFailed ? "direct output disabled after error, " : "");

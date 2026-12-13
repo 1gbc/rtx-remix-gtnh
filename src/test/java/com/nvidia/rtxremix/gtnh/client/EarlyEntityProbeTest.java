@@ -8,14 +8,28 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class EarlyEntityProbeTest {
     @Test
+    void onlyProportionalReducedDepthCanEnterTheExperiment() {
+        assertTrue(RemixSession.pass0Resolution(1280, 720, 1280, 720, false));
+        assertTrue(RemixSession.pass0Resolution(1280, 720, 853, 480, true));
+        assertTrue(RemixSession.pass0Resolution(1280, 720, 640, 360, true));
+        assertFalse(RemixSession.pass0Resolution(1280, 720, 853, 480, false));
+        assertFalse(RemixSession.pass0Resolution(1280, 720, 1280, 360, true));
+        assertFalse(RemixSession.pass0Resolution(1280, 720, 427, 240, true));
+        assertFalse(RemixSession.pass0Resolution(1280, 720, 0, 0, true));
+    }
+
+    @Test
     void directOutputRequiresEveryPartAndNoUnexpectedParts() {
-        assertTrue(EarlyEntityProbe.completePublication(true, false, 6, 0));
-        assertTrue(EarlyEntityProbe.completePublication(false, true, 0, 3));
-        assertTrue(EarlyEntityProbe.completePublication(true, true, 6, 3));
-        assertFalse(EarlyEntityProbe.completePublication(true, true, 5, 3));
-        assertFalse(EarlyEntityProbe.completePublication(true, true, 6, 2));
-        assertFalse(EarlyEntityProbe.completePublication(true, false, 6, 1));
-        assertFalse(EarlyEntityProbe.completePublication(false, true, 1, 3));
+        assertTrue(EarlyEntityProbe.completePublication(3, 2, 18, 6));
+        assertFalse(EarlyEntityProbe.completePublication(3, 2, 17, 7));
+        assertFalse(EarlyEntityProbe.completePublication(3, 2, 18, 3));
+        assertTrue(EarlyEntityProbe.completePublication(1, 0, 6, 0));
+        assertTrue(EarlyEntityProbe.completePublication(0, 1, 0, 3));
+        assertTrue(EarlyEntityProbe.completePublication(1, 1, 6, 3));
+        assertFalse(EarlyEntityProbe.completePublication(1, 1, 5, 3));
+        assertFalse(EarlyEntityProbe.completePublication(1, 1, 6, 2));
+        assertFalse(EarlyEntityProbe.completePublication(1, 0, 6, 1));
+        assertFalse(EarlyEntityProbe.completePublication(0, 1, 1, 3));
     }
 
     @Test

@@ -483,9 +483,9 @@ public final class RemixClient {
                 && !type.equals("cpw.mods.ironchest.TileEntityCrystalChest");
     }
 
-    public static boolean separatePigTexture() {
+    public static boolean separateAnimalTexture() {
         var owner = currentWorldEntity();
-        return owner != null && session.separatePig(owner);
+        return owner != null && session.separateAnimal(owner);
     }
 
     public static boolean checkEntityLayers() {

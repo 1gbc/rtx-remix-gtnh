@@ -1468,6 +1468,27 @@ final class RenderOwnershipProbe {
             require(composite.pass0WrittenForTest(target), "entity ownership requires the same accepted frame");
             require(readColor(0) == RTX && Math.abs(readDepth(0) - OPAQUE) < 1e-6f,
                     "both opaque draws skip when RTX writes color and depth");
+            int reduced = texture(GL_R32F, 11);
+            try {
+                float[] cells = new float[11];
+                Arrays.fill(cells, 0.81f);
+                cells[10] = 0.63f;
+                depths(reduced, cells);
+                colors(hostColor, host);
+                require(composite.drawPass0(target, rayColor, reduced, 0.05f, 256f), "DLSS Pass 0");
+                require(composite.drawPass0Fallback(target, raster) && composite.pass0WrittenForTest(target),
+                        "DLSS suppresses the fallback only with complete GPU coverage");
+                require(readColor(0) == RTX && Math.abs(readDepth(WIDTH - 1) - 0.63f) < 1e-5f,
+                        "odd-sized reduced depth maps to the final ray");
+                cells[10] = Float.NaN;
+                depths(reduced, cells);
+                colors(hostColor, host);
+                require(composite.drawPass0(target, rayColor, reduced, 0.05f, 256f), "invalid reduced ray");
+                require(!composite.pass0WrittenForTest(target) && composite.drawPass0Fallback(target, raster)
+                        && readColor(0) == 0xff0000, "single invalid DLSS ray restores the entire host draw");
+            } finally {
+                glDeleteTextures(reduced);
+            }
             host[1] = 0x101820;
             ray[1] = 0xffffff;
             traced[1] = 1f;

@@ -20,11 +20,11 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public abstract class AngelicaModelPartMixin {
     @Shadow private static ResourceLocation lastBoundLocation;
 
-    // Keep the probe's pig out of shared atlas pages. A whole atlas layer can include unrelated models.
+    // Keep verified animals out of shared atlas pages. A whole atlas layer can include unrelated models.
     @Inject(method = "atlasSlotFor(Lcom/gtnewhorizons/angelica/api/tesr/TesrMaterial;)Lcom/gtnewhorizons/angelica/rendering/tesr/EntityTextureAtlas$Slot;",
             at = @At("HEAD"), cancellable = true, require = 0)
-    private void remixGtnh$separatePig(TesrMaterial material, CallbackInfoReturnable<Object> callback) {
-        if (RemixClient.separatePigTexture()) callback.setReturnValue(null);
+    private void remixGtnh$separateAnimal(TesrMaterial material, CallbackInfoReturnable<Object> callback) {
+        if (RemixClient.separateAnimalTexture()) callback.setReturnValue(null);
     }
 
     @WrapMethod(method = "partDraw", require = 0)

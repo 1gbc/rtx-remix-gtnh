@@ -754,3 +754,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Required Differences** 上游池管理共享 ByteBuffer。本地 GL 遮罩上传需要单线程 FloatBuffer，原来每帧创建适配器导致所有者检查持续失效。只有遮罩创建失败、裁剪未过期时才走低优先级修复队列。间隔从 30 帧逐次翻倍，上限 480 帧。预算不足或再次失败时保留有效陆地，裁剪变化走正常重建。若 DH 改为与上游共用区块发布及深度数据，可移除独立重试和暂存区。
 - **Tests** DistantSceneTest 覆盖固定机位 120 帧、连续失败、上传预算竞争、80 帧飞行分配和世界重置。294 项 JVM 测试及 RTX 5070 离屏 RenderOwnershipProbe 通过。游戏对照见 BENCHMARKS.md。
 - **实机发现** lwjgl3ify 3.0.42 按类识别 Lwjgl3Aware。匿名适配器 DistantScene$1 未标记时，MemoryUtil 被重映射到不存在的 org.lwjglx.system.MemoryUtil。改用显式标记的 TerrainWaterHost，增加针对发布 JAR 的离屏注解回归。验收时核对 DH native draw 的水面数量，避免把降级误判为提速。
+
+## 多对象 Pass 0 与降分辨率深度（2026-12-13）
+
+- **Upstream Reference** NVIDIA rtx-remix-minecraft main aa66389ca5bcabfb5cfaed12b9ce3f6c05cfaa19、v0.1.1 7d2ba9f18415a6b518b9824a3b8faa79da0d96ac、配对 Runtime a00da12a。公开 dxvk-remix d454fd0814f84cfd92390469da998732fea20c02 仅供接口语义核对。Angelica 2.2.43 2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6，实例 GregTech 5.09.54.265。
+- **Reference Files** 上游 versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/mixin/EntityRenderDispatcherMixin 的渲染边界、BlockEntityRenderDispatcherMixin.captureBlockEntityInPlace，配对版 src/main/java 同名分派器，renderer-core 的 RemixEntitySubmitter。公开 Runtime src/dxvk/rtx_render/rtx_remix_api.cpp 的 primaryDepth 输出。Angelica CeleritasWorldRenderer.renderBlockEntities、isEntityVisible 和 ModelPartBatcher.partDraw、atlasSlotFor。GT 实例字节码 BaseMetaTileEntityRenderer.func_147500_a 只对 IMTERenderer 调用 renderTESR，BaseMetaTileEntity.setActive 更新纹理状态。
+- **Porting Strategy** B 类复用已有实体提交器和箱子常驻网格，C 类模型姿态适配，E 类 Angelica 批次和 GT 分派。逐对象验证上一普通帧的实际几何、姿态、纹理和绘制次数，当前帧重新计算姿态。相同材质必须等全部对象回调后才能使用同一 GPU 条件。动态基础机器继续通过当前区段代次和不透明覆盖检查，带额外 TESR 的类型仍交还宿主。
+- **Required Differences** 1.7.10 先画区块再分派实体，不能在 Pass 0 取得上游的同帧渲染栈。限制模型、状态和场景，模型缺失或数量不符即放弃提前输出。配对接口缺少全分辨率物体 ID，降分辨率只在无 DH、已提前提交的纯不透明场景开放。合成读取 GPU 证明所验证的同一个深度采样点。后续遮挡精度受主射线分辨率限制。待能复用同帧分派或获得全分辨率深度时移除对应桥接。
+- **Tests** EarlyEntityProbeTest、VerifiedEntityLayerTest、RenderOwnershipProbe.verifyEarlyPass0Fallback；实机详见 BENCHMARKS.md。

@@ -553,3 +553,7 @@
 - 基于 367ceec，包含 59c0722 和玻璃映射。BlockLights.sectionLighting 的实际调用方在有普通光源时传入 ArrayList，只有微方块时由该方法补建可变列表。TerrainFaceLayers.splitDecorativeFaces 可以追加发光面，空区块仍复用 EMPTY。对应的 microblockOnlySectionProvidesMutableLampsListForFaceEmitters 回归通过。未在原崩溃存档复现 SDL 异常，无法据此证明原生崩溃原因。
 - 修复固定视角水面创建失败后长期不恢复的问题。首次重试等待 30 帧，后续退避，不挤占新地形预算。80 帧往返夹具在预热后重置世界，测量段内分配 3 次水面位置暂存区，含预热共 6 次。原有测试复用适配器而游戏每帧创建，现统一在 DistantScene 构造时绑定。
 - 294 项 JVM 测试、reobfJar 及 RTX 5070 OpenGL 离屏探针通过。游戏对照方法和结果见 BENCHMARKS.md。未合入其他分支，未向 Test 安装。
+
+## 2026-12-13 · Pass 0 多对象交叉复核
+
+Codex 在 codex/dh-recovery 上完成多对象与低分辨率提前接管，尚未合入其他分支。复核重点是同材质多所有者的批次边界、活动机器区段更新、降分辨率下后绘制物体的深度边缘。已测实际打粉配方、移动猪、牛、双普通单箱、陷阱箱、末影箱和告示牌回退。仍需大型基地、额外 TESR 和移动细轮廓长期对照。见 UPSTREAM_MAPPING.md 和 BENCHMARKS.md 的 2026-12-13 多对象记录。

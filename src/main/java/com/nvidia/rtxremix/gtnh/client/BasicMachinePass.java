@@ -9,10 +9,10 @@ import java.lang.reflect.Method;
 /** Optional GT 5.09.54.265 adapter. The generic dispatcher emits nothing for a basic non-IMTERenderer. */
 final class BasicMachinePass {
     private static final String BASE = "gregtech.api.metatileentity.BaseMetaTileEntity";
-    private static final String BASIC = "gregtech.api.metatileentity.implementations.MTEBasicMachineWithRecipe";
+    private static final String BASIC = "gregtech.api.metatileentity.implementations.MTEBasicMachine";
     private static final String DISPATCHER = "gregtech.common.render.BaseMetaTileEntityRenderer";
-    private Method metaTile, active;
-    private Class<?> customRenderer;
+    private Method metaTile;
+    private Class<?> customRenderer, basicMachine;
 
     boolean terrainOnly(World world, Object tile) {
         if (!(tile instanceof TileEntity te) || !BASE.equals(te.getClass().getName()) || te.isInvalid()
@@ -22,12 +22,13 @@ final class BasicMachinePass {
         try {
             if (metaTile == null) {
                 customRenderer = Class.forName("gregtech.common.render.IMTERenderer", false, te.getClass().getClassLoader());
-                active = te.getClass().getMethod("isActive");
+                basicMachine = Class.forName(BASIC, false, te.getClass().getClassLoader());
                 metaTile = te.getClass().getMethod("getMetaTileEntity");
             }
             Object machine = metaTile.invoke(te);
-            return machine != null && BASIC.equals(machine.getClass().getName()) && !customRenderer.isInstance(machine)
-                    && Boolean.FALSE.equals(active.invoke(te));
+            // GT dispatches renderTESR solely through IMTERenderer. Running overlays and
+            // lit faces of basic machines belong to the current verified terrain generation.
+            return basicMachine.isInstance(machine) && !customRenderer.isInstance(machine);
         } catch (ReflectiveOperationException | LinkageError unavailable) {
             return false;
         }
