@@ -59,6 +59,7 @@ public final class TerrainScene {
     private final List<DepthGeometry> visibleClearGlass = new ArrayList<>();
     private final List<DepthGeometry> visibleMachines = new ArrayList<>();
     private final List<DepthGeometry> distantLeaves = new ArrayList<>();
+    private final BitSet scratchAtlasCells = new BitSet();
     public RemixMaterialStore.Material distantWater() {
         return distantWater(Layer.WATER);
     }
@@ -297,29 +298,42 @@ public final class TerrainScene {
     private TerrainSectionMeshes<DepthGeometry, SectionData> upload(Minecraft game, TerrainSection section,
             List<TerrainSurface> surfaces,
             List<BlockLights.Source> sources) {
-        var atlasCells = new BitSet();
+        int groupMask = 0;
+        boolean hasHostWater = false;
+        for (int i = 0, n = surfaces.size(); i < n; i++) {
+            var surface = surfaces.get(i);
+            var layer = surface.layer();
+            groupMask |= 1 << layer.group().ordinal();
+            if (layer.isClearGlass()) groupMask |= 1 << DrawGroup.CLEAR_CUTOUT.ordinal();
+            if (layer.isWater() && !surface.synthesized()) hasHostWater = true;
+        }
+        var atlasCells = scratchAtlasCells;
+        atlasCells.clear();
         var meshLights = new ArrayList<>(sources);
-        var opaque = uploadLayer(section, surfaces, DrawGroup.OPAQUE, game, atlasCells, meshLights);
-        TerrainSectionMeshes.Layer<DepthGeometry> leaves;
-        try {
-            leaves = uploadLayer(section, surfaces, DrawGroup.LEAVES, game, atlasCells, meshLights);
-        } catch (RuntimeException | LinkageError error) {
-            if (opaque != null) discardAfterFailure(error, () -> opaque.discard(TerrainScene::freeDepthGeometry));
-            throw error;
+        var opaque = (groupMask & (1 << DrawGroup.OPAQUE.ordinal())) != 0
+                ? uploadLayer(section, surfaces, DrawGroup.OPAQUE, game, atlasCells, meshLights, false) : null;
+        TerrainSectionMeshes.Layer<DepthGeometry> leaves = null;
+        if ((groupMask & (1 << DrawGroup.LEAVES.ordinal())) != 0) {
+            try {
+                leaves = uploadLayer(section, surfaces, DrawGroup.LEAVES, game, atlasCells, meshLights, false);
+            } catch (RuntimeException | LinkageError error) {
+                if (opaque != null) discardAfterFailure(error, () -> opaque.discard(TerrainScene::freeDepthGeometry));
+                throw error;
+            }
         }
         TerrainSectionMeshes.Layer<DepthGeometry> water = null;
-        if (!waterUploadFailed && surfaces.stream().anyMatch(surface -> surface.layer().isWater())) {
+        if (!waterUploadFailed && (groupMask & (1 << DrawGroup.WATER.ordinal())) != 0) {
             try {
-                water = uploadLayer(section, surfaces, DrawGroup.WATER, game, atlasCells, meshLights);
+                water = uploadLayer(section, surfaces, DrawGroup.WATER, game, atlasCells, meshLights, hasHostWater);
             } catch (RuntimeException | LinkageError error) {
                 waterUploadFailed = true;
                 LogManager.getLogger("RTXRemixGTNH").warn("RTX Remix water mesh upload failed. Keeping rasterized water.", error);
             }
         }
         TerrainSectionMeshes.Layer<DepthGeometry> glass = null;
-        if (!glassUploadFailed && surfaces.stream().anyMatch(surface -> surface.layer().usesVolumePass())) {
+        if (!glassUploadFailed && (groupMask & (1 << DrawGroup.GLASS.ordinal())) != 0) {
             try {
-                glass = uploadLayer(section, surfaces, DrawGroup.GLASS, game, atlasCells, meshLights);
+                glass = uploadLayer(section, surfaces, DrawGroup.GLASS, game, atlasCells, meshLights, false);
             } catch (RuntimeException | LinkageError error) {
                 glassUploadFailed = true;
                 LogManager.getLogger("RTXRemixGTNH").warn("RTX Remix glass mesh upload failed. Keeping rasterized transparency.", error);
@@ -329,19 +343,28 @@ public final class TerrainScene {
         TerrainSectionMeshes.Layer<DepthGeometry> clearNative = null;
         TerrainSectionMeshes.Layer<DepthGeometry> decal = null;
         try {
-            decal = uploadLayer(section, surfaces, DrawGroup.DECAL, game, atlasCells, meshLights);
-            clearCutout = uploadLayer(section, surfaces, DrawGroup.CLEAR_CUTOUT, game, atlasCells, meshLights);
-            if (clearCutout != null && !clearGlassUploadFailed) {
-                try {
-                    clearNative = uploadLayer(section, surfaces, DrawGroup.CLEAR_VOLUME, game, atlasCells, meshLights);
-                } catch (RuntimeException | LinkageError error) {
-                    clearGlassUploadFailed = true;
-                    LogManager.getLogger("RTXRemixGTNH").warn("RTX Remix clear glass upload failed. Keeping its cutout mesh.", error);
+            if ((groupMask & (1 << DrawGroup.DECAL.ordinal())) != 0) {
+                decal = uploadLayer(section, surfaces, DrawGroup.DECAL, game, atlasCells, meshLights, false);
+            }
+            if ((groupMask & (1 << DrawGroup.CLEAR_CUTOUT.ordinal())) != 0) {
+                clearCutout = uploadLayer(section, surfaces, DrawGroup.CLEAR_CUTOUT, game, atlasCells, meshLights, false);
+                if (clearCutout != null && !clearGlassUploadFailed) {
+                    try {
+                        clearNative = uploadLayer(section, surfaces, DrawGroup.CLEAR_VOLUME, game, atlasCells, meshLights, false);
+                    } catch (RuntimeException | LinkageError error) {
+                        clearGlassUploadFailed = true;
+                        LogManager.getLogger("RTXRemixGTNH").warn("RTX Remix clear glass upload failed. Keeping its cutout mesh.", error);
+                    }
                 }
             }
             var clearGlass = clearCutout == null ? null : new TerrainSectionMeshes.ClearGlass<>(clearCutout, clearNative);
+            boolean needFallback = (groupMask & (1 << DrawGroup.FALLBACK.ordinal())) != 0
+                    || (water == null && (groupMask & (1 << DrawGroup.WATER.ordinal())) != 0)
+                    || (glass == null && (groupMask & (1 << DrawGroup.GLASS.ordinal())) != 0);
+            DepthGeometry fallbackDepth = needFallback
+                    ? uploadTranslucentFallback(section, surfaces, water == null, glass == null) : null;
             return new TerrainSectionMeshes<>(opaque, decal, leaves, water, glass, clearGlass,
-                    uploadTranslucentFallback(section, surfaces, water == null, glass == null),
+                    fallbackDepth,
                     new SectionData(meshLights, AtlasAnimations.compact(atlasCells)));
         } catch (RuntimeException | LinkageError error) {
             if (decal != null) discardLayerAfterFailure(error, decal);
@@ -363,14 +386,24 @@ public final class TerrainScene {
 
     private static DepthGeometry uploadTranslucentFallback(TerrainSection section, List<TerrainSurface> surfaces,
             boolean waterFallback, boolean glassFallback) {
-        var fallback = surfaces.stream().filter(surface -> !surface.synthesized() && (surface.layer() == Layer.TRANSLUCENT_FALLBACK
-                || (waterFallback && surface.layer().isWater()) || (glassFallback && surface.layer().usesVolumePass()))).toList();
-        int quads = fallback.stream().mapToInt(surface -> surface.vertexCount() / 4).sum();
+        int quads = 0;
+        for (int i = 0, n = surfaces.size(); i < n; i++) {
+            var surface = surfaces.get(i);
+            if (!surface.synthesized() && (surface.layer() == Layer.TRANSLUCENT_FALLBACK
+                    || (waterFallback && surface.layer().isWater())
+                    || (glassFallback && surface.layer().usesVolumePass()))) {
+                quads += surface.vertexCount() / 4;
+            }
+        }
         if (quads == 0) return null;
         var positions = MemoryUtil.memAllocFloat(quads * FALLBACK_TRIANGLES.length * 3);
         try {
             var corner = new Vector3f();
-            for (var surface : fallback) {
+            for (int i = 0, n = surfaces.size(); i < n; i++) {
+                var surface = surfaces.get(i);
+                if (surface.synthesized() || !(surface.layer() == Layer.TRANSLUCENT_FALLBACK
+                        || (waterFallback && surface.layer().isWater())
+                        || (glassFallback && surface.layer().usesVolumePass()))) continue;
                 int stride = surface.prepared() ? HardcodedVertex.STRIDE : surface.format().stride;
                 var vertices = ByteBuffer.wrap(surface.data()).order(surface.prepared()
                         ? ByteOrder.nativeOrder() : ByteOrder.LITTLE_ENDIAN);
@@ -555,12 +588,10 @@ public final class TerrainScene {
     }
 
     private TerrainSectionMeshes.Layer<DepthGeometry> uploadLayer(TerrainSection section, List<TerrainSurface> sources,
-            DrawGroup group, Minecraft game, BitSet atlasCells, List<BlockLights.Source> meshLights) {
-        var surfaces = new ArrayList<MeshUploader.Source>();
-        boolean hasHostWater = group == DrawGroup.WATER
-                && sources.stream().anyMatch(source -> source.layer().isWater() && !source.synthesized());
-        for (var captured : sources) {
-            var source = captured;
+            DrawGroup group, Minecraft game, BitSet atlasCells, List<BlockLights.Source> meshLights, boolean hasHostWater) {
+        var surfaces = new ArrayList<MeshUploader.Source>(sources.size());
+        for (int i = 0, n = sources.size(); i < n; i++) {
+            var source = sources.get(i);
             if (source.layer().group() != group && !(source.layer().isClearGlass() && group == DrawGroup.CLEAR_CUTOUT)) continue;
             var stone = atlas.stone;
             if (stone != null && source.layer() == Layer.SOLID && source.emission() == null && !source.subsurface()) {

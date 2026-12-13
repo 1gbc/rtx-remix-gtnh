@@ -736,7 +736,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     private boolean wantsAngelicaEntityDepthOnly() {
-        if (stagedEntities || !ANGELICA_ENTITY_DEPTH_ONLY || !RemixClient.angelicaLoaded()) return false;
+        if (stagedEntities || !ANGELICA_ENTITY_DEPTH_ONLY || !RemixClient.angelicaLoaded()
+                || !composite.hasDepthOnlyTerrainPreview()) return false;
         var target = currentCompositeTarget(Minecraft.getMinecraft().getFramebuffer());
         return target != null && composite.hasDepthOnlyTerrainPreview(target);
     }

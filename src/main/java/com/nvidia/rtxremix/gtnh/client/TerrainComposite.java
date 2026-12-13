@@ -1004,6 +1004,7 @@ final class TerrainComposite implements AutoCloseable {
     private final boolean[] enabled = new boolean[CAPABILITIES.length];
     private final boolean compatibilityProfile =
             (glGetInteger(GL_CONTEXT_PROFILE_MASK) & GL_CONTEXT_COMPATIBILITY_PROFILE_BIT) != 0;
+    private final int clipDistances = glGetInteger(GL_MAX_CLIP_DISTANCES);
     private static final int LOD_WATER_UNIT = 21;
     private static final int LOD_COLOR_UNIT = 20;
     private int distantWaterTexture;
@@ -1087,6 +1088,7 @@ final class TerrainComposite implements AutoCloseable {
     private int cachedColorHeight;
     private int cachedColorTexture;
     private int sectionBuffer;
+    private int sectionBufferLength;
     private int sectionTexture;
     private int rasterColor;
     private int beforeLateColor;
@@ -1509,8 +1511,14 @@ final class TerrainComposite implements AutoCloseable {
     }
 
     void setSectionColorCoverage(SectionColorCoverage sections, CameraInfoParameterizedEXT camera, int originX, int originZ) {
+        int[] columns = sections.columns();
         if (sectionBuffer == 0) sectionBuffer = glCreateBuffers();
-        glNamedBufferData(sectionBuffer, sections.columns(), GL_STREAM_DRAW);
+        if (sectionBufferLength != columns.length) {
+            glNamedBufferData(sectionBuffer, columns, GL_STREAM_DRAW);
+            sectionBufferLength = columns.length;
+        } else {
+            glNamedBufferSubData(sectionBuffer, 0, columns);
+        }
         if (sectionTexture == 0) {
             sectionTexture = glCreateTextures(GL_TEXTURE_BUFFER);
             glTextureBuffer(sectionTexture, GL_R32UI, sectionBuffer);
@@ -1525,6 +1533,10 @@ final class TerrainComposite implements AutoCloseable {
     int terrainPreviewDepth(CompositeDepthFrame.Target target) {
         return terrainPreviewTarget != null && terrainPreviewTarget.equals(target)
                 && terrainPreviewColorAttachment == rasterColorAttachment(target) ? terrainPreviewDepth : 0;
+    }
+
+    boolean hasDepthOnlyTerrainPreview() {
+        return terrainPreview == TerrainPreview.DEPTH_ONLY && terrainPreviewTarget != null;
     }
 
     boolean hasDepthOnlyTerrainPreview(CompositeDepthFrame.Target target) {
@@ -1547,7 +1559,7 @@ final class TerrainComposite implements AutoCloseable {
             nglGetIntegerv(GL_POLYGON_MODE, MemoryUtil.memAddress(polygon));
             if (polygon.get(0) != GL_FILL || (compatibilityProfile && polygon.get(1) != GL_FILL)) return false;
         }
-        for (int i = 0, max = glGetInteger(GL_MAX_CLIP_DISTANCES); i < max; i++) {
+        for (int i = 0; i < clipDistances; i++) {
             if (glIsEnabled(GL_CLIP_DISTANCE0 + i)) return false;
         }
         int attachment = rasterColorAttachment(target);
@@ -1700,8 +1712,7 @@ final class TerrainComposite implements AutoCloseable {
 
         for (int bits = usedUnits; bits != 0; bits &= bits - 1) {
             int i = Integer.numberOfTrailingZeros(bits);
-            glActiveTexture(GL_TEXTURE0 + i);
-            textureBindings[i] = glGetInteger(i == SECTION_TEXTURE_UNIT ? GL_TEXTURE_BINDING_BUFFER : GL_TEXTURE_BINDING_2D);
+            textureBindings[i] = glGetIntegeri(i == SECTION_TEXTURE_UNIT ? GL_TEXTURE_BINDING_BUFFER : GL_TEXTURE_BINDING_2D, i);
             samplerBindings[i] = glGetIntegeri(GL_SAMPLER_BINDING, i);
         }
         try {
@@ -1881,7 +1892,7 @@ final class TerrainComposite implements AutoCloseable {
                 }
             }
             if (leaves != 0 && keepTerrainDepth) {
-                glCopyTextureSubImage2D(terrainBeforeEntities, 0, 0, 0, 0, 0, width, height);
+                copyHostDepth(target, terrainBeforeEntities, width, height);
             }
             if (needsRasterColor) weatherDepth = opaqueDepth;
             return true;
