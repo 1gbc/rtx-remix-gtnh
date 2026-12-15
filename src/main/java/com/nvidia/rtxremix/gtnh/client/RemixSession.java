@@ -98,7 +98,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private final ChestScene chests;
     private final GodforgeScene godforge;
     private final WorldEntityCapture worldEntities;
-    private static final boolean DIRECT_ENTITIES = Boolean.getBoolean("rtxremix.gtnh.pass0Entities");
+    private static final boolean DIRECT_ENTITIES = RemixClient.booleanProperty("rtxremix.gtnh.pass0Entities", true);
     private static final boolean PROBE_EARLY_ENTITIES = Boolean.getBoolean("rtxremix.gtnh.probeEarlyEntities");
     private final EarlyEntityProbe earlyProbe = DIRECT_ENTITIES || PROBE_EARLY_ENTITIES
             ? new EarlyEntityProbe() : null;

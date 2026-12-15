@@ -37,7 +37,7 @@ final class EarlyEntityProbe {
     private float lid;
     private int matches, draws, chestDraws;
     private boolean chestMatch;
-    private final BasicMachinePass machines = Boolean.getBoolean("rtxremix.gtnh.pass0BasicMachines")
+    private final BasicMachinePass machines = RemixClient.booleanProperty("rtxremix.gtnh.pass0BasicMachines", true)
             ? new BasicMachinePass() : null;
     private boolean machineScene;
     private final VerifiedEntityLayer pigLayer = new VerifiedEntityLayer();
