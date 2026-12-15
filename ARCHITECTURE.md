@@ -1,5 +1,7 @@
 # 渲染架构与上游版本
 
+夜空与照明穹顶有不同曝光。降分辨率追踪的地形在最终合成前可能已混入穹顶颜色。TerrainComposite.resolveCutout 在夜间直出和混合地形路径共用相同的深度、颜色判断。它不新增几何提交、深度写入、帧缓冲复制或 CPU 回读。详见[上游对照](UPSTREAM_MAPPING.md#夜间镂空边缘与-gtnh-293)。
+
 模型回退采用与地形相同的 GL_QUERY_WAIT_INVERTED。Angelica 排队时保留宿主命令，drawLayer 执行时按已验证的不透明层对象与当帧归属决定是否使用条件绘制。实体模型不再次写入 RTX 采集队列。基础机器实验复用区段网格，详见 [批次回退](UPSTREAM_MAPPING.md#基础机器和批次回退)。
 
 开启 pass0Entities 时，已有同对象和纹理对照结果的猪与单箱子可在原生 Pass 0 通过 WorldEntityCapture 和 ChestScene 提交当前姿态。全部部件发布后，模型跳过仍取决于当前帧 GPU 写入与目标验证。

@@ -8,7 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PackCompatibilityTest {
     @Test
-    void acceptsGtnh290And292PacksAndRejectsUnknownVersionsUnlessOverridden() {
+    void acceptsGtnh290Through293KnownPairsAndRejectsUnknownVersionsUnlessOverridden() {
         assertTrue(RemixClient.isCompatiblePack("3.0.42", "2.2.43", false));
         assertTrue(RemixClient.isCompatiblePack("3.1.0", "2.2.46", false));
         assertTrue(RemixClient.isCompatiblePack("3.0.42", null, false));

@@ -183,13 +183,15 @@ GTNH 2.9.0、Angelica 2.2.43 VBO 云、OpenGL、RTX 3060 Laptop / 驱动 621.47�
 - 黑曜石墙在离墙 0.30 格、视线与墙面约 4.5° 的固定机位复现条纹。同一区域中，旧版 10 帧均出现黑条，修复后 10 帧均未出现内侧黑条。墙轮廓的单像素锯齿和其他角度继续独立评估。离屏用例覆盖同平面光线和不相符的光线深度。
 - 172 项 JVM 测试与发布 JAR 的 OpenGL 离屏回归通过。此组游戏数据只覆盖当前 Angelica 组合，纯 Forge、RTX 5070 和 Native Present 待复测。
 
-## GTNH 2.9.2 与 Angelica 2.2.46
+## GTNH 2.9.2、2.9.3 与 Angelica 2.2.46
 
-GTNH [2.9.2 的版本表](https://github.com/GTNewHorizons/GT-New-Horizons-Modpack/blob/9372f3afde6c7140ee27715c3e388587e8f7d6a4/README.md#modlist---newhorizons) 列出 Angelica `2.2.46`、lwjgl3ify `3.1.0`、GTNHLib `0.11.58`。Angelica 继续内嵌 Celeritas `2.5.14-GTNH`。当前 `RemixClient#compatiblePack` 只接受 lwjgl3ify `3.0.42` 和可选 Angelica `2.2.43`，因此现有构建在 2.9.2 无法通过 `/rtxremix on` 启用。即使禁用 Angelica，新版 lwjgl3ify 也会触发同一门槛。
+GTNH [2.9.2 的版本表](https://github.com/GTNewHorizons/GT-New-Horizons-Modpack/blob/9372f3afde6c7140ee27715c3e388587e8f7d6a4/README.md#modlist---newhorizons) 列出 Angelica `2.2.46`、lwjgl3ify `3.1.0`、GTNHLib `0.11.58`。Angelica 继续内嵌 Celeritas `2.5.14-GTNH`。[2.9.3 的清单](https://github.com/GTNewHorizons/GT-New-Horizons-Modpack/blob/3d40134d616edcde87d4d42d434e2b7d0617fdeb/README.md#modlist---newhorizons) 沿用这三项和 UniMixins 0.3.1。RemixClient.isCompatiblePack 已接受这组版本，指定 gtnhGameDir 时可直接使用两代发行 JAR 编译。
 
-用 `javap --multi-release 21` 比较两代发行 JAR，核对了 40 个所选 Angelica/Celeritas/Iris/CTM 声明、lwjgl3ify 的 `DisplayEvents#addPreSwapchainInvalidatingChangeListener` 及 GTNHLib 的 3 个 `TessellatorManager` 声明，均一致。新版 `CeleritasWorldRenderer#drawChunkLayer` 的字节码仍调用本项目拦截的 `AngelicaRenderSectionManager#renderLayer` 描述符。现有地形上传桥接具备复用条件，Mixin 实际注入、GLSM 状态、Native Present 和画面仍待游戏内验证。2.9.2 先以 OpenGL、无活动 Iris 光影包为兼容验收环境。还要重验更新后的 Chisel、GT5 和 AE2，特别是连接材质、ISBRH 与缓存模型。若实例另装 LiquidLogged，Angelica 2.2.46 会在区块建造中额外输出含液方块的流体。现有透明分类从世界方块及 UV 推断归属，需要独立覆盖验证。 [Angelica 2.2.46](https://github.com/GTNewHorizons/Angelica/tree/996fb54cb05e256ea6039f4e2c8457a221a179b7) · [LiquidLogged 区块建造改动](https://github.com/GTNewHorizons/Angelica/commit/d1e7838cf9fa578c9944c64d48677cf310cdac93)
+在 2.9.0 隔离实例临时替换上述三项及 lwjgl3ify 的 forgePatches，日志确认 AngelicaWeatherBatchMixin 注入 WeatherRenderer$WeatherBatch 并完成夜间地形实测。未验证完整 2.9.3 整合包或实际降水。
 
-连接纹理验收应使用可观察到拼接差异的方块。优先检查相邻与隔开的 Chisel 方块、透明/镂空 CTM 玻璃、工作中的 GT 线圈，覆盖区块边界、资源包重载、移除相邻块和 RTX 开关。对已接管表面同时比较直视和镜像中的选片、边框及材质。保留无法归类的覆盖层、特殊 Alpha Blend 和未知材质的宿主路径。当前只完成静态版本与接口审查。
+用 `javap --multi-release 21` 比较两代发行 JAR，核对了 40 个所选 Angelica/Celeritas/Iris/CTM 声明、lwjgl3ify 的 `DisplayEvents#addPreSwapchainInvalidatingChangeListener` 及 GTNHLib 的 3 个 `TessellatorManager` 声明，均一致。新版 `CeleritasWorldRenderer#drawChunkLayer` 的字节码仍调用本项目拦截的 `AngelicaRenderSectionManager#renderLayer` 描述符。完整整合包的 GLSM 状态、Native Present 和画面仍待游戏内验证。2.9.2 先以 OpenGL、无活动 Iris 光影包为兼容验收环境。还要重验更新后的 Chisel、GT5 和 AE2，特别是连接材质、ISBRH 与缓存模型。若实例另装 LiquidLogged，Angelica 2.2.46 会在区块建造中额外输出含液方块的流体。现有透明分类从世界方块及 UV 推断归属，需要独立覆盖验证。 [Angelica 2.2.46](https://github.com/GTNewHorizons/Angelica/tree/996fb54cb05e256ea6039f4e2c8457a221a179b7) · [LiquidLogged 区块建造改动](https://github.com/GTNewHorizons/Angelica/commit/d1e7838cf9fa578c9944c64d48677cf310cdac93)
+
+连接纹理验收应使用可观察到拼接差异的方块。优先检查相邻与隔开的 Chisel 方块、透明/镂空 CTM 玻璃、工作中的 GT 线圈，覆盖区块边界、资源包重载、移除相邻块和 RTX 开关。对已接管表面同时比较直视和镜像中的选片、边框及材质。保留无法归类的覆盖层、特殊 Alpha Blend 和未知材质的宿主路径。连接纹理目前只完成静态版本与接口审查。
 
 ## Angelica 2.2.43 连接纹理和颜色归属
 
@@ -213,7 +215,8 @@ $modules = 'lwjgl','lwjgl-glfw','lwjgl-opengl','lwjgl-natives-windows','lwjgl-gl
 $jars = $modules | ForEach-Object { "$lwjgl/$_/3.3.1/$_-3.3.1.jar" }
 $joml = "$env:APPDATA/PrismLauncher/libraries/org/joml/joml/1.10.5/joml-1.10.5.jar"
 $bridge = 'F:/prism/codex-rtx-remix-gtnh/.minecraft/mods/lwjgl3ify-3.0.42.jar'
-$classpath = (@('build/libs/rtxremixgtnh-0.1.0-alpha.1.jar', $joml, $bridge) + $jars) -join ';'
+$log4j = Get-ChildItem "$env:USERPROFILE/.gradle/caches/modules-2/files-2.1/org.apache.logging.log4j/log4j-*/2.0-beta9-fixed/*/log4j-*-2.0-beta9-fixed.jar"
+$classpath = (@('build/libs/rtxremixgtnh-0.1.0-alpha.1.jar', 'build/rfg/recompiled_minecraft-1.7.10.jar', $joml, $bridge) + $jars + $log4j.FullName) -join ';'
 $classes = 'build/ownership-probe'
 New-Item -ItemType Directory -Path $classes -Force | Out-Null
 javac --release 17 -cp $classpath -d $classes tools/fixtures/RenderOwnershipProbe.java

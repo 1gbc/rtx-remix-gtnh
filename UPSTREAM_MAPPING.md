@@ -1,5 +1,13 @@
 # 上游源码映射与差异审计
 
+## 夜间镂空边缘与 GTNH 2.9.3
+
+- **Upstream Reference**　NVIDIAGameWorks/rtx-remix-minecraft main `aa66389ca5bcabfb5cfaed12b9ce3f6c05cfaa19`，v0.1.1 `7d2ba9f18415a6b518b9824a3b8faa79da0d96ac` 配 Runtime `a00da12a`。公开 dxvk-remix `d454fd0814f84cfd92390469da998732fea20c02`。GTNewHorizons/Angelica `996fb54cb05e256ea6039f4e2c8457a221a179b7`。
+- **Reference Files**　NVIDIA renderer-core 的 sky/SkyRenderer.updateAtmosphericDomeLight、versions/1.21.1 的 gl/MinecraftOpenGlGraphicsIntegration.compositeOutput。公开 Runtime src/dxvk/rtx_render/rtx_composite.cpp 设置 skyBrightness 和 skyUseProbeForPrimaryRays，不能据此推定发行 Runtime 对天空和照明提供独立曝光。Angelica render/WeatherRenderer.WeatherBatch.draw 和 glsm/ffp/WeatherInstancedAttribs，与发行 JAR 的字段及方法对照。
+- **Porting Strategy**　B 类复用 2.2.46 天气分派。E 类宿主合成适配仅修改当前夜空附件上的降分辨率地形命中颜色。保留现有深度、附件、Alpha 和分层回退。上游整帧输出不需要把重建图中的照明穹顶与宿主可见天空拼接。
+- **Required Differences**　原始帧在有效地形深度已有天空色，单纯丢弃未命中无法修复。在深度边界用同深度范围的较暗样本和天空未命中估计混色。相近颜色的真实高光有误判风险，密集镂空增加纹理采样。Runtime 提供与可见天空一致的重建背景或独立前景覆盖率后可移除 resolveCutout。
+- **Tests**　见 [夜间镂空对照](BENCHMARKS.md#夜间镂空对照)。待 Gemini 交叉复核稀疏边缘、材质误判和开销，未合并。
+
 ## Pass 0 实体提前采集对照
 
 ### 基础机器和批次回退
