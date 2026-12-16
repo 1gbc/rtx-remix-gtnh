@@ -2284,6 +2284,46 @@ final class RenderOwnershipProbe {
                     0, 0, null, false, true, null, false), "interior cutout draw");
             require(readColor(5) == RTX, "shared depth texel must not suppress an interior cutout without open sky");
 
+            // A valid foreground depth can still carry the reconstructed dome at a cutout.
+            Arrays.fill(raster, 1f);
+            Arrays.fill(rays, 1f);
+            raster[2] = raster[3] = raster[4] = raster[5] = OPAQUE;
+            rays[1] = rays[2] = OPAQUE;
+            Arrays.fill(rtx, 0x30506e);
+            rtx[2] = rtx[3] = 0x030a02;
+            rtx[4] = 0x223649;
+            rtx[5] = 0x0066ff;
+            rays[7] = OPAQUE;
+            rtx[13] = 0x223649;
+            rtx[14] = 0x0066ff;
+            colors(hostColor, background);
+            colors(rtxColor, rtx);
+            depths(hostDepth, raster);
+            depths(rtxDepth, rays);
+            composite.captureTerrainPreview(target, true);
+            composite.markNightSky(target);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    0, 0, null, false, true, null, false), "night reconstructed cutout");
+            require(readColor(4) == rtx[2] && readColor(5) == rtx[5] && readColor(7) == HOST_BACKGROUND,
+                    "dome mixture resolves to foreground without recoloring blue material or sky");
+            require(readColor(13) == HOST_BACKGROUND && readColor(14) == rtx[14],
+                    "a dome-colored ray over host sky keeps the stars but a blue RTX-only hit survives");
+            Arrays.fill(rtx, 0xffffff);
+            rtx[2] = rtx[3] = 0x080808;
+            rtx[4] = 0x888888;
+            colors(hostColor, background);
+            colors(rtxColor, rtx);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    0, 0, null, false, true, null, false), "white dome on a dark frame");
+            require(readColor(4) == rtx[2], "neutral dome contamination on a frame is removed");
+            rays[1] = 0.99f;
+            depths(rtxDepth, rays);
+            colors(hostColor, background);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    0, 0, null, false, true, null, false), "different depth behind frame");
+            require(readColor(4) == rtx[4], "a distant dark object cannot recolor a foreground frame");
+            composite.discardTerrainPreview();
+            Arrays.fill(rtx, RTX);
             Arrays.fill(raster, 1f);
             raster[2] = raster[3] = raster[4] = OPAQUE;
             Arrays.fill(rays, 1f);
