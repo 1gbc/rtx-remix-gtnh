@@ -183,10 +183,10 @@ final class SkyCloudDome implements AutoCloseable {
         if (program != 0) glDeleteProgram(program);
     }
 
-    record Frame(double x, double y, double z, long ticks, float rain, float thunder) {
+    record Frame(double x, double y, double z, long ticks, float rain, float thunder, float coverage) {
         CloudField.Params weather(float sunHeight) {
             float night = Math.max(0, Math.min(1, -sunHeight * 6));
-            return CloudField.Params.of(400f, CloudField.DEFAULT_COVERAGE, rain, thunder, night).quantized();
+            return CloudField.Params.of(400f, coverage, rain, thunder, night).quantized();
         }
     }
 }

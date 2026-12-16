@@ -770,3 +770,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** B 类复用已有实体提交器和箱子常驻网格，C 类模型姿态适配，E 类 Angelica 批次和 GT 分派。逐对象验证上一普通帧的实际几何、姿态、纹理和绘制次数，当前帧重新计算姿态。相同材质必须等全部对象回调后才能使用同一 GPU 条件。动态基础机器继续通过当前区段代次和不透明覆盖检查，带额外 TESR 的类型仍交还宿主。
 - **Required Differences** 1.7.10 先画区块再分派实体，不能在 Pass 0 取得上游的同帧渲染栈。限制模型、状态和场景，模型缺失或数量不符即放弃提前输出。配对接口缺少全分辨率物体 ID，降分辨率只在无 DH、已提前提交的纯不透明场景开放。合成读取 GPU 证明所验证的同一个深度采样点。后续遮挡精度受主射线分辨率限制。待能复用同帧分派或获得全分辨率深度时移除对应桥接。
 - **Tests** EarlyEntityProbeTest、VerifiedEntityLayerTest、RenderOwnershipProbe.verifyEarlyPass0Fallback；实机详见 BENCHMARKS.md。
+
+## Personal Space 天空与体积云量（2026-12-16）
+
+- **Upstream Reference**　NVIDIAGameWorks/rtx-remix-minecraft 本地 origin/main 40584e2c5b849806b9c63341bac8b919dbe71b93 与发行 7d2ba9f18415a6b518b9824a3b8faa79da0d96ac（Runtime a00da12a），dxvk-remix 0f4d2788af8667965f3c417c3d79846e632cb53e，Angelica 2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6。
+- **Reference Files**　renderer-core/src 和发行 src/main/java 下 com/nvidia/rtxremix/minecraft/sky/SkyRenderer.fixedSkyRadiance，Angelica CloudRenderer.supportsLayers，Personal Space 1.0.41 的 PersonalWorldProvider.updateSkyType、getCloudHeight、calculateCelestialAngle 及 DimensionConfig.SkyType 的发行字节码。
+- **Porting Strategy**　B 类。沿用 NORMAL 天空路径。SkyCloudDome.Frame.weather 将云量传给现有 CloudField.Params.of，复用 cloud_sky.comp 的 marchClouds 和 CloudShadows。没有改动 Runtime 接口。
+- **Required Differences**　E 类。Forge 1.7.10 无 SkyFrame.Type，按私人维度 provider 全名识别动态 ID，保留自定义天空处理器。若宿主提供等价天空类型则移除类名判断。RTX 云量不依赖原版视距，仍尊重私人维度禁云时的负无穷高度。
+- **Tests**　SkyLightingCadenceTest 覆盖维度识别与云量偏移。实机跨维度、特殊天空、低视距帧耗和交叉审查待验证。

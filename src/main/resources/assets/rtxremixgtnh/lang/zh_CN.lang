@@ -62,6 +62,7 @@ rtxremix.gui.sun_strength=太阳光强度
 rtxremix.gui.sun_softness=太阳角直径
 rtxremix.gui.fog=地形雾浓度
 rtxremix.gui.volume_clouds=体积云
+rtxremix.gui.cloud_coverage=体积云量
 rtxremix.gui.cloud_shadows=云影
 rtxremix.gui.refractive_water=光追折射水面
 rtxremix.gui.water_animation=水面波纹动画
