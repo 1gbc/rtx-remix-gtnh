@@ -778,3 +778,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy**　B 类。沿用 NORMAL 天空路径。SkyCloudDome.Frame.weather 将云量传给现有 CloudField.Params.of，复用 cloud_sky.comp 的 marchClouds 和 CloudShadows。没有改动 Runtime 接口。
 - **Required Differences**　E 类。Forge 1.7.10 无 SkyFrame.Type，按私人维度 provider 全名识别动态 ID，保留自定义天空处理器。若宿主提供等价天空类型则移除类名判断。RTX 云量不依赖原版视距，仍尊重私人维度禁云时的负无穷高度。
 - **Tests**　SkyLightingCadenceTest 覆盖维度识别与云量偏移。实机跨维度、特殊天空、低视距帧耗和交叉审查待验证。
+
+## 夜间深度采样复用
+
+- **Upstream Reference**　NVIDIAGameWorks/rtx-remix-minecraft main aa66389ca5bcabfb5cfaed12b9ce3f6c05cfaa19、v0.1.1 7d2ba9f18415a6b518b9824a3b8faa79da0d96ac 配 Runtime a00da12a。公开 dxvk-remix d454fd0814f84cfd92390469da998732fea20c02。
+- **Reference Files**　main versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/gl/MinecraftOpenGlGraphicsIntegration.java compositeOutput 委托 textureOverlay.render 后执行宿主绘制。v0.1.1 src/main/java/com/nvidia/rtxremix/minecraft/gl/TextureOverlay.java render 绘制整张纹理。公开 src/dxvk/rtx_render/rtx_composite.cpp 设置 skyBrightness，不能据此推断发行版提供独立覆盖率。
+- **Porting Strategy**　E 类，限 GTNH TerrainComposite.resolveCutout。沿用原有宿主夜空与 RTX 前景的合成策略。固定九组 gather 的偏移和分量，复用稀疏模板的 28 个深度，保持等亮度时的选择顺序。
+- **Required Differences**　宿主夜空与光照穹顶不同，见前文夜间镂空对照。边界不能平移整个 gather，否则会改变有效采样的分量。越界点在 cutoutTap 返回。发行接口提供独立覆盖率或统一天空后删除该修正。
+- **Tests**　见 BENCHMARKS.md 夜间采样复用。待 Gemini 复核分量顺序和完整合成着色器寄存器压力，未合入主线。

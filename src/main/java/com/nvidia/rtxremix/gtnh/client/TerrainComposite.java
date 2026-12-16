@@ -441,6 +441,23 @@ final class TerrainComposite implements AutoCloseable {
             }
             // DLSS color can contain the lighting dome even on a valid foreground ray.
             // Only remove a mixture verified against both a miss and nearby foreground.
+            void cutoutTap(ivec2 tap, float d, ivec2 size, ivec2 cell, float distance, inout vec3 dome, inout vec3 foreground) {
+                if (any(lessThan(tap, ivec2(0))) || any(greaterThanEqual(tap, size))) return;
+                if (d <= 0.0 || (surface(d) && abs(remixViewDepth(d) - distance) > 0.06 * distance)) return;
+                // Tiny holes can contain only mixed samples. Prefer a second sky
+                // miss farther along the same direction when available.
+                if (d >= 1.0) {
+                    ivec2 beyond = clamp(tap + (tap - cell), ivec2(0), size - 1);
+                    if (texelFetch(remixDepth, beyond, 0).r >= 1.0) tap = beyond;
+                }
+                vec4 other = textureLod(remixColor, (vec2(tap) + 0.5) / size, 0.0);
+                if (other.a != 1.0) return;
+                if (d >= 1.0) {
+                    if (dot(other.rgb, other.rgb) > dot(dome, dome)) dome = other.rgb;
+                } else if (dot(other.rgb, other.rgb) < dot(foreground, foreground)) {
+                    foreground = other.rgb;
+                }
+            }
             vec3 resolveCutout(vec2 point, vec3 rgb, bool hostSky) {
                 ivec2 size = textureSize(remixDepth, 0);
                 if (!nightCutouts || all(equal(size, textureSize(remixColor, 0)))) return rgb;
@@ -450,43 +467,37 @@ final class TerrainComposite implements AutoCloseable {
                 float hit = textureLod(remixDepth, point, 0.0).r;
                 if (!surface(hit) || dot(rgb, rgb) < 0.0064) return rgb;
                 // Reject continuous surfaces before reading any neighboring color.
-                vec4 depths = vec4(0);
+                // The four corner blocks contribute only their sampled diagonals.
+                vec4 depths;
+                vec4 blocks[9];
                 // Center the six-texel footprint on the output sample, including subpixel offsets.
                 ivec2 center = ivec2(round(point * size));
-                for (int y = -2; y <= 2; y += 2) {
-                    for (int x = -2; x <= 2; x += 2) {
-                        vec2 corner = clamp(vec2(center + ivec2(x, y)), vec2(1), max(vec2(1), vec2(size - 1)));
-                        depths = max(depths, textureGather(remixDepth, corner / size));
-                    }
-                }
+                // Shifting the gather at borders would change lane indices.
+                // cutoutTap ignores lanes outside the texture.
+                vec2 origin = vec2(center) / size;
+                #define GATHER(I,X,Y) blocks[I] = textureGatherOffset(remixDepth, origin, ivec2(X,Y))
+                GATHER(0,-2,-2); GATHER(1,0,-2); GATHER(2,2,-2);
+                GATHER(3,-2, 0); GATHER(4,0, 0); GATHER(5,2, 0);
+                GATHER(6,-2, 2); GATHER(7,0, 2); GATHER(8,2, 2);
+                #undef GATHER
+                depths = max(max(blocks[1], blocks[7]), max(blocks[3], blocks[5]));
+                depths = max(depths, blocks[4]);
+                depths = max(depths, vec4(blocks[0].wy, blocks[2].zx));
+                depths = max(depths, vec4(blocks[6].zx, blocks[8].wy));
                 if (all(lessThan(depths, vec4(1)))) return rgb;
                 vec3 dome = vec3(0);
                 vec3 foreground = rgb;
                 float distance = remixViewDepth(hit);
-                for (int y = -3; y < 3; ++y) {
-                    for (int x = -3; x < 3; ++x) {
-                        ivec2 tap = center + ivec2(x, y);
-                        // The outer ring only needs sparse support.
-                        if ((x == -3 || x == 2) && (y == -2 || y == 1)) continue;
-                        if ((y == -3 || y == 2) && (x == -2 || x == 1)) continue;
-                        if (any(lessThan(tap, ivec2(0))) || any(greaterThanEqual(tap, size))) continue;
-                        float d = texelFetch(remixDepth, tap, 0).r;
-                        if (d <= 0.0 || (surface(d) && abs(remixViewDepth(d) - distance) > 0.06 * distance)) continue;
-                        // Tiny holes can contain only mixed samples. Prefer a second sky
-                        // miss farther along the same direction when available.
-                        if (d >= 1.0) {
-                            ivec2 beyond = clamp(tap + (tap - cell), ivec2(0), size - 1);
-                            if (texelFetch(remixDepth, beyond, 0).r >= 1.0) tap = beyond;
-                        }
-                        vec4 other = textureLod(remixColor, (vec2(tap) + 0.5) / size, 0.0);
-                        if (other.a != 1.0) continue;
-                        if (d >= 1.0) {
-                            if (dot(other.rgb, other.rgb) > dot(dome, dome)) dome = other.rgb;
-                        } else if (dot(other.rgb, other.rgb) < dot(foreground, foreground)) {
-                            foreground = other.rgb;
-                        }
-                    }
-                }
+                // Constant indices keep the nine gathers in registers. In increasing y,
+                // each 2x2 gather contains (w,z) then (x,y). Preserve row order for ties.
+                #define TAP(X,Y,I,C) cutoutTap(center + ivec2(X,Y), blocks[I].C, size, cell, distance, dome, foreground)
+                TAP(-3,-3,0,w);                 TAP(-1,-3,1,w); TAP( 0,-3,1,z);                 TAP( 2,-3,2,z);
+                                TAP(-2,-2,0,y); TAP(-1,-2,1,x); TAP( 0,-2,1,y); TAP( 1,-2,2,x);
+                TAP(-3,-1,3,w); TAP(-2,-1,3,z); TAP(-1,-1,4,w); TAP( 0,-1,4,z); TAP( 1,-1,5,w); TAP( 2,-1,5,z);
+                TAP(-3, 0,3,x); TAP(-2, 0,3,y); TAP(-1, 0,4,x); TAP( 0, 0,4,y); TAP( 1, 0,5,x); TAP( 2, 0,5,y);
+                                TAP(-2, 1,6,z); TAP(-1, 1,7,w); TAP( 0, 1,7,z); TAP( 1, 1,8,w);
+                TAP(-3, 2,6,x);                 TAP(-1, 2,7,x); TAP( 0, 2,7,y);                 TAP( 2, 2,8,y);
+                #undef TAP
                 if (dot(dome, dome) < 0.01 || dot(rgb, rgb) > 2.25 * dot(dome, dome)) return rgb;
                 // A subpixel silhouette can lack any clean foreground tap. When raster
                 // also sees sky, keep its stars instead of painting the edge with the dome.
