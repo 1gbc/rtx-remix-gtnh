@@ -62,6 +62,7 @@ rtxremix.gui.sun_strength=Sunlight Strength
 rtxremix.gui.sun_softness=Sun Angular Diameter
 rtxremix.gui.fog=Terrain Fog Density
 rtxremix.gui.volume_clouds=Volumetric Clouds
+rtxremix.gui.cloud_coverage=Cloud Coverage
 rtxremix.gui.cloud_shadows=Cloud Shadows
 rtxremix.gui.refractive_water=Ray-Traced Water
 rtxremix.gui.water_animation=Water Wave Animation

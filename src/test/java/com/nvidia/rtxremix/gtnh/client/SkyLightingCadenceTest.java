@@ -8,6 +8,26 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SkyLightingCadenceTest {
     @Test
+    void privateWorldIdsAreDynamicButOtherDimensionsKeepTheirOwnSky() {
+        assertTrue(RemixSession.atmosphereDimension(0, "net.minecraft.world.WorldProviderSurface"));
+        assertTrue(RemixSession.atmosphereDimension(1234, "me.eigenraven.personalspace.world.PersonalWorldProvider"));
+        assertFalse(RemixSession.atmosphereDimension(1234, "other.WorldProvider"));
+        assertFalse(RemixSession.atmosphereDimension(-1, "net.minecraft.world.WorldProviderHell"));
+    }
+
+    @Test
+    void cloudSliderIncreasesFairWeatherCoverageForBothDomeAndShadows() {
+        var option = GraphicsSettings.Option.CLOUD_COVERAGE;
+        assertEquals("0", option.validValue("0"));
+        assertEquals("100", option.validValue("100"));
+        assertTrue(option.local());
+        float coverage = Float.parseFloat(option.defaultValue) / 100f;
+        var before = new SkyCloudDome.Frame(0, 64, 0, 0, 0, 0, 0.45f);
+        var after = new SkyCloudDome.Frame(0, 64, 0, 0, 0, 0, coverage);
+        assertTrue(after.weather(1).coverageBias() > before.weather(1).coverageBias());
+    }
+
+    @Test
     void twilightUsesFineCadenceWhileHighSunAndDeepNightStayCalm() {
         assertEquals(RemixSession.TWILIGHT_DIRECT_TICKS, RemixSession.directLightInterval(true, 0.0f));
         assertEquals(RemixSession.TWILIGHT_DIRECT_TICKS, RemixSession.directLightInterval(true, 0.05f));

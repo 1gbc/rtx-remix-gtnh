@@ -33,6 +33,7 @@ final class GraphicsSettings {
         SUN_SOFTNESS("sunAngularDiameter", "1.35"),
         FOG("aerialFogPercent", "100"),
         VOLUME_CLOUDS("volumeClouds", "True", "True", "False"),
+        CLOUD_COVERAGE("cloudCoveragePercent", "55"),
         CLOUD_SHADOWS("cloudShadows", "True", "True", "False"),
         REFRACTIVE_WATER("refractiveWater", "True", "True", "False"),
         WATER_ANIMATION("rtx.translucentMaterial.animatedWaterEnable", "True", "True", "False"),
@@ -73,6 +74,7 @@ final class GraphicsSettings {
         Range range() {
             return switch (this) {
                 case BRIGHTNESS -> new Range(0, 100, 0, 0, "");
+                case CLOUD_COVERAGE -> new Range(0, 100, 0, 0, "%");
                 case SKY_FILL -> new Range(0, 600, 0, 0, "%");
                 case SUN_STRENGTH, FOG, WATER_SCATTERING -> new Range(0, 200, 0, 0, "%");
                 case SUN_SOFTNESS -> new Range(40, 500, 2, 2, "°");
@@ -88,7 +90,7 @@ final class GraphicsSettings {
                 case PRESET, UPSCALER, DLSS_MODE, RECONSTRUCTION, RR_MODEL, FRAME_GENERATION, INDIRECT_BOUNCES -> Category.QUALITY;
                 case SUN_STRENGTH, SUN_SOFTNESS, SKY_FILL, SHADOW_TONE, LOW_LIGHT_EV -> Category.LIGHT;
                 case BRIGHTNESS, VIVID, SATURATION, BLOOM -> Category.COLOR;
-                case FOG, VOLUME_CLOUDS, CLOUD_SHADOWS -> Category.ATMOSPHERE;
+                case FOG, VOLUME_CLOUDS, CLOUD_COVERAGE, CLOUD_SHADOWS -> Category.ATMOSPHERE;
                 case REFRACTIVE_WATER, WATER_ANIMATION, WATER_WAVES, WATER_SCATTERING -> Category.WATER;
                 case NORMAL_STRENGTH, ROUGHNESS, SOLID_LEAVES -> Category.MATERIAL;
             };

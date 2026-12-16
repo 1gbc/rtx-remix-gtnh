@@ -745,3 +745,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy**　B 类。复用近景的水材质、波纹 UV、遮罩绘制和水柱散射函数。仅采集已提交的 DH 水面顶面，按相同的裁剪和高度偏移缓存深度几何，随网格释放。
 - **Required Differences**　E 类。原版视锥以外无法用宿主水面深度，还可能看到透射后的河床或天空。沿用宿主投影的 XYW，用 1 格近面和 RTX 远面生成独立遮罩。仅在无宿主前景、DH 未遮挡、实际存在水面的像素接受透射。低分辨率下须核对射线中心水面高度。河底不可用时复用近景无底散射距离。统一深度可覆盖 DH 后应去掉额外遮罩。
 - **Tests**　DistantSceneTest 验证水平顶面和裁剪，RenderOwnershipProbe 验证 600 格处透射与天空交替、河岸遮挡和后绘制覆盖。实机见 BENCHMARKS.md。待独立复核。
+
+## Personal Space 天空与体积云量（2026-12-16）
+
+- **Upstream Reference**　NVIDIAGameWorks/rtx-remix-minecraft 本地 origin/main 40584e2c5b849806b9c63341bac8b919dbe71b93 与发行 7d2ba9f18415a6b518b9824a3b8faa79da0d96ac（Runtime a00da12a），dxvk-remix 0f4d2788af8667965f3c417c3d79846e632cb53e，Angelica 2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6。
+- **Reference Files**　renderer-core/src 和发行 src/main/java 下 com/nvidia/rtxremix/minecraft/sky/SkyRenderer.fixedSkyRadiance，Angelica CloudRenderer.supportsLayers，Personal Space 1.0.41 的 PersonalWorldProvider.updateSkyType、getCloudHeight、calculateCelestialAngle 及 DimensionConfig.SkyType 的发行字节码。
+- **Porting Strategy**　B 类。沿用 NORMAL 天空路径。SkyCloudDome.Frame.weather 将云量传给现有 CloudField.Params.of，复用 cloud_sky.comp 的 marchClouds 和 CloudShadows。没有改动 Runtime 接口。
+- **Required Differences**　E 类。Forge 1.7.10 无 SkyFrame.Type，按私人维度 provider 全名识别动态 ID，保留自定义天空处理器。若宿主提供等价天空类型则移除类名判断。RTX 云量不依赖原版视距，仍尊重私人维度禁云时的负无穷高度。
+- **Tests**　SkyLightingCadenceTest 覆盖维度识别与云量偏移。实机跨维度、特殊天空、低视距帧耗和交叉审查待验证。

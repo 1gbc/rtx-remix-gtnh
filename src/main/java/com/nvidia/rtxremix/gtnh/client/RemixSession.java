@@ -1902,7 +1902,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         try {
             if (!enabled(Option.CLOUD_SHADOWS) || sunY < CloudShadows.MIN_SUN_HEIGHT
                     || atmosphere == null || !atmosphere.showingClouds()
-                    || lastCloudFrame == null || !game.gameSettings.shouldRenderClouds() || !supportsAtmosphere(game)) {
+                    || lastCloudFrame == null || !supportsAtmosphere(game)) {
                 cloudShadows.clear();
                 return;
             }
@@ -2022,13 +2022,21 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     private static boolean supportsAtmosphere(Minecraft game) {
         var provider = game.theWorld.provider;
-        return provider.dimensionId == 0 && !provider.hasNoSky && provider.isSurfaceWorld()
+        return atmosphereDimension(provider.dimensionId, provider.getClass().getName())
+                && !provider.hasNoSky && provider.isSurfaceWorld()
                 && provider.getSkyRenderer() == null;
+    }
+
+    // Personal Space allocates a dimension per player. Custom sky handlers still own their skies.
+    static boolean atmosphereDimension(int id, String providerName) {
+        return id == 0 || providerName.equals("me.eigenraven.personalspace.world.PersonalWorldProvider");
     }
 
     private void updateAtmosphere(Minecraft game, float partialTicks, float clear, int dayTicks, float liveSunY) {
         var world = game.theWorld;
-        boolean clouds = enabled(Option.VOLUME_CLOUDS) && game.gameSettings.shouldRenderClouds()
+        float coverage = number(Option.CLOUD_COVERAGE) / 100f;
+        boolean clouds = enabled(Option.VOLUME_CLOUDS) && coverage > 0f
+                && Float.isFinite(world.provider.getCloudHeight())
                 && world.provider.getCloudRenderer() == null;
         // Cloud motion uses elapsed world time. When cloud shadows are off, moving cloud texels
         // stay in the visible sky and cannot change the dome used for lighting.
@@ -2043,14 +2051,15 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 || atmosphere == null || !atmosphere.canDraw() || cloudsLightScene != atmosphereCloudLighting
                 || Float.compare(atmosphereSkyFill, number(Option.SKY_FILL)) != 0
                 || shouldAdvanceSkyStep(atmosphereSunStep, dayTicks, interval);
-        boolean refreshClouds = clouds && (lastCloudFrame == null || tick != atmosphereTick || moved
+        boolean refreshClouds = clouds && (lastCloudFrame == null || coverage != lastCloudFrame.coverage()
+                || tick != atmosphereTick || moved
                 || atmosphere == null || atmosphere.cloudNoiseReadyForFirstDome() || lightingChanged);
         if (!lightingChanged && !refreshClouds && clouds == (lastCloudFrame != null)) return;
         try {
             if (atmosphere == null) atmosphere = new SkyAtmosphere();
             var frame = !clouds ? null : refreshClouds
                     ? new SkyCloudDome.Frame(viewer.posX, viewer.posY, viewer.posZ, tick * CLOUD_DOME_TICKS,
-                            world.getRainStrength(partialTicks), world.getWeightedThunderStrength(partialTicks))
+                            world.getRainStrength(partialTicks), world.getWeightedThunderStrength(partialTicks), coverage)
                     : lastCloudFrame;
             int effectiveStep = lightingChanged ? lightingStep
                     : (atmosphereSunStep >= 0 && atmosphereSunStep < 24000 ? atmosphereSunStep : lightingStep);
