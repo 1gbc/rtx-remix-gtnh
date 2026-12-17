@@ -2129,6 +2129,25 @@ final class RenderOwnershipProbe {
                                     "one adjacent far hit cannot overwrite a foreground DH silhouette");
                         }
                     }
+                    // The jittered hit can also agree with the foreground. A reduced
+                    // ray must use the same layer in both phases of the jitter.
+                    Arrays.fill(samples, 7.539045f / viewZ - 0.0052059665f);
+                    samples[10] = 1f;
+                    depths(fullLod, samples);
+                    for (int depth : new int[]{lowResolutionDepth, rtxDepth}) {
+                        colors(hostColor, host);
+                        require(composite.drawTerrain(target, rtxColor, depth, 0.05f, 256f, false,
+                                0, 0, null, false, true, null, false)
+                                && readColor(11) == (depth == rtxDepth ? RTX : HOST_BLEND)
+                                && readColor(12) == HOST_OVERLAY && readDepth(11) == 1f,
+                                "reduced DH silhouette is stable while native land keeps RTX lighting");
+                    }
+                    samples[11] = 1f;
+                    depths(fullLod, samples);
+                    colors(hostColor, host);
+                    require(composite.drawTerrain(target, rtxColor, lowResolutionDepth, 0.05f, 256f, false,
+                            0, 0, null, false, true, null, false) && readColor(11) == HOST_BACKGROUND
+                            && readDepth(11) == 1f, "sky beside DH foliage rejects a jittered far hit");
                     // Ray 6 of 11 falls 10/11 of a DH pixel to the right of pixel 11 of 21.
                     for (int i = 0; i < WIDTH; i++)
                         samples[i] = 7.539045f / (viewZ - 3f + (i - 11) * 3.3f) - 0.0052059665f;

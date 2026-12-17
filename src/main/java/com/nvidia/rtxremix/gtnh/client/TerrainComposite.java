@@ -173,6 +173,26 @@ final class TerrainComposite implements AutoCloseable {
                 vec3 blended = shadedLod(layer.rgb, other);
                 return mix(lit, blended, match * weight);
             }
+            // A jittered low-resolution ray can cross a DH silhouette even when
+            // its current depth agrees with the center. Use the full-size layer
+            // consistently on both sides of a discontinuity.
+            bool lodSilhouette(float z) {
+                ivec2 size = textureSize(lodDepth, 0);
+                if (all(greaterThanEqual(textureSize(remixDepth, 0), size))) return false;
+                vec2 stepUv = 1.0 / vec2(size);
+                float tolerance = max(1.5, z * 0.022);
+                bool edge = false, supported = false;
+                for (int axis = 0; axis < 2; ++axis) {
+                    if (uv[axis] < stepUv[axis] || uv[axis] + stepUv[axis] >= 1.0) continue;
+                    vec2 offset = vec2(0);
+                    offset[axis] = stepUv[axis];
+                    float a = lodViewDepth(uv - offset), b = lodViewDepth(uv + offset);
+                    if (z <= 0.0 && (a > 0.0 || b > 0.0)) return true;
+                    supported = supported || min(abs(a-z), abs(b-z)) <= tolerance;
+                    edge = edge || abs(a+b-2.0*z) > max(tolerance, abs(a-b) * 0.25);
+                }
+                return edge && supported;
+            }
             bool lodMatches(float distance) {
                 float lod = lodViewDepth(uv);
                 if (lod <= 0.0) return false;
@@ -815,8 +835,10 @@ final class TerrainComposite implements AutoCloseable {
                             gl_FragDepth = hostDepth;
                             return;
                         }
+                        if (z <= 0.0 && distantRtxStart > 0.0 && surface(rayDepthRaw)
+                                && lodCylinder(remixViewDepth(rayDepthRaw)) >= distantRtxStart && lodSilhouette(z)) discard;
                         if (z > 0.0 && lodCylinder(z) >= 0.4 * lodRadius) {
-                            bool tracedLod = distantRtxStart > 0.0 && surface(rayDepthRaw) && lodMatches(remixViewDepth(rayDepthRaw));
+                            bool tracedLod = distantRtxStart > 0.0 && surface(rayDepthRaw) && lodMatches(remixViewDepth(rayDepthRaw)) && !lodSilhouette(z);
                             if (tracedLod) {
                                 color = vec4(applyAerialPerspective(rgb, z), 1.0);
                                 gl_FragDepth = hostDepth;
@@ -932,8 +954,10 @@ final class TerrainComposite implements AutoCloseable {
                         color = vec4(shadeDistantWater(z, waterFront, readRemixColor(tracedUv)), 1.0);
                         return;
                     }
+                    if (z <= 0.0 && distantRtxStart > 0.0 && surface(tracedRaw)
+                            && lodCylinder(remixViewDepth(tracedRaw)) >= distantRtxStart && lodSilhouette(z)) discard;
                     if (z > 0.0 && lodCylinder(z) >= 0.4 * lodRadius) {
-                        bool tracedLod = distantRtxStart > 0.0 && surface(tracedRaw) && lodMatches(remixViewDepth(tracedRaw));
+                        bool tracedLod = distantRtxStart > 0.0 && surface(tracedRaw) && lodMatches(remixViewDepth(tracedRaw)) && !lodSilhouette(z);
                         if (tracedLod) {
                             color = vec4(applyAerialPerspective(readRemixColor(tracedUv), z), 1.0);
                             return;

@@ -786,3 +786,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy**　E 类，限 GTNH TerrainComposite.resolveCutout。沿用原有宿主夜空与 RTX 前景的合成策略。固定九组 gather 的偏移和分量，复用稀疏模板的 28 个深度，保持等亮度时的选择顺序。
 - **Required Differences**　宿主夜空与光照穹顶不同，见前文夜间镂空对照。边界不能平移整个 gather，否则会改变有效采样的分量。越界点在 cutoutTap 返回。发行接口提供独立覆盖率或统一天空后删除该修正。
 - **Tests**　见 BENCHMARKS.md 夜间采样复用。待 Gemini 复核分量顺序和完整合成着色器寄存器压力，未合入主线。
+
+## DH 远树轮廓的帧间稳定性
+
+- **Upstream Reference**　NVIDIAGameWorks/rtx-remix-minecraft main dba82696c9396ae19546ac30c193842129f0774a（Runtime 2555bbc3），配对 v0.1.1 7d2ba9f18415a6b518b9824a3b8faa79da0d96ac（Runtime a00da12a），公开 dxvk-remix d454fd0814f84cfd92390469da998732fea20c02。实测 Angelica 2.2.43、DistantHorizons-upstream-preview8-rple-biomes.jar（SHA256 AFCBA9CB1A0B54AF327DD10F7B6D3EEA7E4D0DA391B100BCD25F8C95DB3DAB1A）。
+- **Reference Files**　main versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/gl/MinecraftOpenGlGraphicsIntegration.compositeOutput 和 v0.1.1 src/main/java/com/nvidia/rtxremix/minecraft/gl/TextureOverlay.render 输出整张颜色纹理。GTNH 的 DistantHorizonsDepthMixin 在 GlDhMetaRenderer.copyToMcTexture 尾部获取 getActiveDepthTextureId 和 getActiveColorTextureId。RemixSession 在合成前交给 TerrainComposite.distantLayers 和 distantRtx。
+- **Porting Strategy**　E 类。DH 独立深度与降分辨率射线间的遮挡判定只针对旧版宿主，继续沿用水面优先顺序、原有投影换算、光照和颜色附件。两条输出路径共享 lodSilhouette。
+- **Required Differences**　固定相机下，单点深度吻合会随射线抖动而变化。沿两个轴检查 DH 相邻深度的二阶差分，连续坡面仍走原匹配。复用过渡区容差，限定相邻表面有支持的轮廓，保留孤立远山。天空侧只拒绝来自远景范围的越界射线。若 Runtime 提供同输出分辨率且无抖动的覆盖信息，可移除此判定。风险包括出现在树冠轮廓的 DH 色调差异及额外四次深度读取。
+- **Tests**　见 BENCHMARKS.md 和 tools/fixtures/RenderOwnershipProbe.java。待 Gemini 复核远景光照差异、陡坡和水岸边界，未合入主线。
