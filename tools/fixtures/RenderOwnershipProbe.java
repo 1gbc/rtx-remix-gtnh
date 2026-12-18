@@ -93,6 +93,7 @@ final class RenderOwnershipProbe {
                 verifyDistantWaterMaskReuse();
                 verifyShapeMaskReuse();
                 verifyBatchedShapeDepth();
+                verifyReconstructedEdge();
                 verifyPartialTerrainColorOwnership();
                 verifyClearGlassWithPendingTerrain();
                 verifyClearCenterPass1GlassOverGlass(false);
@@ -2196,6 +2197,42 @@ final class RenderOwnershipProbe {
         }
     }
 
+    private static void verifyReconstructedEdge() {
+        int framebuffer = glCreateFramebuffers();
+        int host = glCreateTextures(GL_TEXTURE_2D), depth = glCreateTextures(GL_TEXTURE_2D);
+        int color = glCreateTextures(GL_TEXTURE_2D), rays = glCreateTextures(GL_TEXTURE_2D);
+        glTextureStorage2D(host, 1, GL_RGBA8, 9, 9);
+        glTextureStorage2D(depth, 1, GL_DEPTH_COMPONENT32F, 9, 9);
+        glTextureStorage2D(color, 1, GL_RGBA8, 9, 9);
+        glTextureStorage2D(rays, 1, GL_R32F, 5, 5);
+        glNamedFramebufferTexture(framebuffer, GL_COLOR_ATTACHMENT0, host, 0);
+        glNamedFramebufferTexture(framebuffer, GL_DEPTH_ATTACHMENT, depth, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+        glViewport(0, 0, 9, 9);
+        try (var composite = new TerrainComposite(new CompositeDepthFrame<>()); var stack = stackPush()) {
+            var target = TerrainComposite.currentTarget(framebuffer, 9, 9);
+            require(target != null, "reconstruction framebuffer");
+            composite.setProjection(90f, 1f);
+            composite.reconstruction(true);
+            glClearTexImage(color, 0, GL_RGBA, GL_UNSIGNED_BYTE, stack.bytes((byte)23, (byte)220, (byte)100, (byte)255));
+            for (float hit : new float[]{OPAQUE, 1f}) {
+                glClearTexImage(host, 0, GL_RGBA, GL_FLOAT, stack.floats(1f, 1f, 1f, 1f));
+                glClearTexImage(depth, 0, GL_DEPTH_COMPONENT, GL_FLOAT, stack.floats(1f));
+                glClearTexSubImage(depth, 0, 0, 0, 0, 5, 9, 1, GL_DEPTH_COMPONENT, GL_FLOAT, stack.floats(OPAQUE));
+                glClearTexImage(rays, 0, GL_RED, GL_FLOAT, stack.floats(hit));
+                composite.captureTerrainPreview(target, true);
+                require(composite.drawTerrain(target, color, rays, 0.05f, 256f, false,
+                        0, 0, null, false, true, null, false), "reconstructed terrain composite");
+                require(readColor(4, 4) == RTX, "raster edge retains reconstructed foreground at " + hit);
+                require(readColor(5, 4) == 0xffffff, "raster edge retains sky at " + hit);
+            }
+        } finally {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(framebuffer);
+            glDeleteTextures(new int[]{host, depth, color, rays});
+        }
+    }
+
     private static void verifyPartialTerrainColorOwnership() {
         int framebuffer = glCreateFramebuffers();
         int hostColor = texture(GL_RGBA8);
@@ -2632,9 +2669,13 @@ final class RenderOwnershipProbe {
     }
 
     private static int readColor(int x) {
+        return readColor(x, 0);
+    }
+
+    private static int readColor(int x, int y) {
         try (var stack = stackPush()) {
             var rgba = stack.malloc(4);
-            glReadPixels(x, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+            glReadPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
             return Byte.toUnsignedInt(rgba.get(0)) << 16 | Byte.toUnsignedInt(rgba.get(1)) << 8
                     | Byte.toUnsignedInt(rgba.get(2));
         }

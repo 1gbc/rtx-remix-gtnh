@@ -400,6 +400,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         this.api = api;
         this.interop = interop;
         this.composite = composite;
+        composite.reconstruction("1".equals(api.getConfigVariableResolved("rtx.upscalerType")));
         underwaterLook = new UnderwaterLook(api, gameDirectory);
         this.nativePresent = nativePresent;
         presentCall = () -> api.present(present);
@@ -2347,6 +2348,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                     api.setConfigVariable(GraphicsSettings.DLFG_ENABLE, "True");
                 }
             }
+            composite.reconstruction("1".equals(pendingGraphics.getOrDefault(GraphicsSettings.Option.UPSCALER,
+                    api.getConfigVariableResolved("rtx.upscalerType"))));
             pendingGraphics = Map.of();
         } catch (RuntimeException | LinkageError error) {
             pendingGraphics = Map.of();

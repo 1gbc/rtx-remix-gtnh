@@ -794,3 +794,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy**　E 类。DH 独立深度与降分辨率射线间的遮挡判定只针对旧版宿主，继续沿用水面优先顺序、原有投影换算、光照和颜色附件。两条输出路径共享 lodSilhouette。
 - **Required Differences**　固定相机下，单点深度吻合会随射线抖动而变化。沿两个轴检查 DH 相邻深度的二阶差分，连续坡面仍走原匹配。复用过渡区容差，限定相邻表面有支持的轮廓，保留孤立远山。天空侧只拒绝来自远景范围的越界射线。若 Runtime 提供同输出分辨率且无抖动的覆盖信息，可移除此判定。风险包括出现在树冠轮廓的 DH 色调差异及额外四次深度读取。
 - **Tests**　见 BENCHMARKS.md 和 tools/fixtures/RenderOwnershipProbe.java。待 Gemini 复核远景光照差异、陡坡和水岸边界，未合入主线。
+
+## 2026-12-18 · DLSS 地形轮廓稳定性
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft 40584e2c5b849806b9c63341bac8b919dbe71b93 与 v0.1.1 7d2ba9f18415a6b518b9824a3b8faa79da0d96ac（Runtime a00da12a），NVIDIAGameWorks/dxvk-remix 0f4d2788af8667965f3c417c3d79846e632cb53e。
+- **Reference Files** versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/gl/MinecraftOpenGlGraphicsIntegration.java 的 compositeOutput、发行版 src/main/java/com/nvidia/rtxremix/minecraft/gl/TextureOverlay.java 的 render、公开 Runtime src/dxvk/rtx_render/rtx_remix_api.cpp 的 m_primaryDepth 导出。公开代码仅作接口对照。
+- **Porting Strategy** E。沿用 Runtime 颜色重建。上游整帧覆盖无法保留 GTNH 宿主天空与待接管区块。固定夜景中远树的原始重建颜色几乎不跳变，合成后每帧约 179 像素跳变。主射线深度不能直接作为显示分辨率下的轮廓掩码。
+- **Required Differences** TerrainComposite.displayEdge 在不透明地形深度突变处使用宿主轮廓。缺少完整覆盖证明且深度不匹配时检查邻近射线。风险包括额外纹理读取和无法区分贴近轮廓的独立物体。若 Runtime 提供稳定的显示分辨率覆盖信息，优先替换局部推断。
+- **Tests** RenderOwnershipProbe.verifyReconstructedEdge 在 9×9 显示和 5×5 射线深度下切换命中与未命中。实机数据与限制见 BENCHMARKS.md 同日条目。
