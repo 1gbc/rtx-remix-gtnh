@@ -1,5 +1,30 @@
 # Gemini → Codex 专项开发交接文档 (`GEMINI_HANDOFF.md`)
 
+## 2026-12-19 · RTX Remix Runtime 2555bbc3 / C API 0.19.0 升级交接：`gemini/runtime-2555bbc3`（基于 `da7ebb24`）
+
+- **结论先行**：
+  1. **目标一（升级成功）**：**已达成**。GTNH 1.7.10 的 Java 绑定、本地按上游 `bf4d8711` 源码编译的 C API `0.19.0` `remixbridge.dll` 与官方 Packman Windows x64 Runtime `minecraft-rtx2-2555bbc3-win64-release`（含新增 `usdg.dll`）已在隔离实例成套运行，通过 307 项 JVM 单测、RTX 5070 离屏探针、独立 GPU 纹理读回冒烟、11 项实机功能回归，以及可复现的真实 B→A 回滚与冷启动复验。
+  2. **目标二（画质与性能 A/B）**：在保持完全相同的 GTNH 合成策略下，`2555bbc3` **没有改善**午夜多层叶隙蓝白边与白天静止远树/工业框架黑影闪烁（各项指标与 `a00da12a` 持平或略高 0.3%～8%，仅横移工业框架遮挡恢复的高对比二阶残差 `|Δ²Y|>60` 在 DLSS Quality 下降 10.9%）；4 轮 A/B/B/A 720p 稳态 P50 帧时间较 `a00da12a` 高约 +4.7%～+8.9%（+0.27～+0.77 ms，显存峰值持平 ~7.24 GiB）。
+  3. **是否建议替换 Test**：**暂不建议直接替换**。建议将本分支作为已验证的 C API `0.19.0` 基础（解锁 `SetWorldOrigin`、`generateWaterNormals`、`usdg`、半透明 UV 变换等能力）留待 Codex 独立审查与排查帧时间差异，待后续接入新 API 收益或确认性能优化后再评估替换。
+- **独立分支与配对基线**：
+  - 分支：`gemini/runtime-2555bbc3`（基线：`da7ebb2490a7b1efd1433fd168347b344d681b2c`，对应 `origin/codex/stone-mip-handoff`；未修改 Codex 工作区、主线或用户 Test 实例）。
+  - 上游对照：`NVIDIAGameWorks/rtx-remix-minecraft` `bf4d8711020e01953bed13fa0eb13122ae79190e`（相对 `v0.1.1` `7d2ba9f18415a6b518b9824a3b8faa79da0d96ac`）。
+  - 二进制与来源区分：
+    - 官方 Packman 归档：`https://d1oqksizpb0e3d.cloudfront.net/rtx_remix_runtime@minecraft-rtx2-2555bbc3-win64-release.7z`（`370,084,534` B，SHA-256 `D93A97E95E16DA19D4603D41EBB92EC1866F22779E3073BBE3AFB172FD3C7BFD`）→ `d3d9.dll`（`ProductName = dxvk-remix (remix-main+2555bbc3)`，SHA-256 `8F3A46719838612388F50E096D687A27748321CE794A4367C71F919A1E8E185A`）、`usdg.dll`（SHA-256 `1259D2C94EEFDBBDDCB319EF7EE58A8926962CA04549F21FE164A99A6A0F4D8B`）。
+    - 本地按固定上游源码编译桥（**非官方签名二进制**）：MSVC `14.44.35207` (`cl.exe 19.44.35230 x64`) + Win11 SDK `10.0.26100.0` + Zulu JDK `21.0.8+9-LTS` 编译 `remixbridge.dll`（`980,480` B，SHA-256 `BB9FE9C3D32C8E6DC06EEB97D1E56FCF67747F35FDF123065F648C42B7809463`），生成 `bridge-build-manifest.json` 明确标注 `origin=locally_built_from_upstream_source`。
+- **关键改动概览（3 个可审查提交）**：
+  1. 安装、回滚与原生桥构建：`tools/Stage-RemixRuntime.ps1`（保留 `v0.1.1` 官方 JAR 校验路径，新增 `-RuntimeProfile 2555bbc3` 原子切换与 `-RollbackFrom` 校验回滚）、`tools/Build-RemixBridge.ps1`、上游 `bf4d871` 的 `rtxremix-java/README.md` 与 `rtxremix-java/native/*`。
+  2. Java `0.19.0` 绑定与防混载适配：同步 7 个 `rtxremix-java/src` 类、`RemixAPI.resolveBridgeFile` 严格同目录加载、`TranslucentRuntimeCapabilities.PINNED_0_19_0`（保持 `roughTransmission=false`）、`RuntimeCompatibility` 加载前 PE/资源/导出校验及 `RemixSession.open` 接入。
+  3. 针对性测试与文档：`RemixBindings0190Test`、`RuntimeCompatibilityTest`、更新 `TranslucentRuntimeCapabilitiesTest` / `RetainedLightRegistryTest`，并更新 `UPSTREAM_MAPPING.md`、`ARCHITECTURE.md`、`PROGRESS.md`、`COMPATIBILITY.md`、`BENCHMARKS.md` 与本文件。
+- **待 Codex 独立代码审查与实机复核清单**：
+  1. **ABI 防混载与严格加载**：审查 `RemixAPI.resolveBridgeFile` 移除 `System.loadLibrary("remixbridge")` 回退的边界条件，以及 `RuntimeCompatibility` 对 PE 导出表与 `.rsrc` UTF-16LE `ProductName` 扫描的健壮性（含非标准/未来 Runtime 升级路径）。
+  2. **安装与回滚脚本**：审查 `tools/Stage-RemixRuntime.ps1` 在文件被占用、部分失败回滚、`rtx-materials.zip` / `resourcepacks` / `.disabled` 保护与旧版 `v0.1.1` 路径兼容性；核验 `tools/Build-RemixBridge.ps1` 在标准 VS2022 机器与 `-ToolchainRoot` 便携工具链上的可复现性。
+  3. **TextureFormat / VkFormat 与能力边界**：核对全仓库是否还有遗留硬编码数字格式常量；确认 `TranslucentRuntimeCapabilities.PINNED_0_19_0` 在 `0.19.0` 下维持 `roughTransmission=false` 无误。
+  4. **性能差异排查（+4.7%～+8.9% P50）**：在另一台/同机独立复测 720p 与 1440p A/B/B/A，排查 `2555bbc3` 相比 `a00da12a` 在 `api.present` 等待增加 ~0.3–1.2 ms 的原因（例如新 Runtime 默认参数 `rtx.gpuResidentScene` / `rtx.sparseRendering`、管线编译或资源提交策略差异）。
+  5. **未覆盖场景补测**：纯 Forge（无 Angelica）、Angelica Vanilla-like、GTNH 2.9.3 完整包及大型基地长时显存观测。
+
+---
+
 ## 2026-12-13 · DH 性能与渲染回归优化 Round 1：`codex/gemini-dh-performance`（基于 `e305de1` / 第 9 版 `87b55a4`）
 
 - **独立仓库 / 分支**：`D:/workmainGemini/rtx-remix-gtnh-dh-performance`（`codex/gemini-dh-performance`，未修改其他工作区、Test 实例、配置或存档）

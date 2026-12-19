@@ -1,5 +1,25 @@
 # 上游源码映射与差异审计
 
+## RTX Remix Runtime 2555bbc3 / C API 0.19.0 升级（2026-12-19）
+
+- **Upstream Reference** NVIDIA `rtx-remix-minecraft` 目标提交 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Packman 锁定 `rtx_remix_runtime@minecraft-rtx2-2555bbc3-win64-release`，C API `0.19.0`，官方分发源 `d1oqksizpb0e3d.cloudfront.net`）；对照旧基线为 `v0.1.1`（`7d2ba9f18415a6b518b9824a3b8faa79da0d96ac` / Runtime `minecraft-rtx2-a00da12a-win64-release` / C API `0.16.1`）及 GTNH `codex/stone-mip-handoff` `da7ebb2490a7b1efd1433fd168347b344d681b2c`。另核对 `bf4d871` 的 1.21.1 夜空与合成路径；未将公开 `dxvk-remix` 源码冒充本次 `2555bbc3` DLL 对应源码。
+- **Reference Files**
+  - 上游包清单与原生桥：`packman/remix-sdk.packman.xml`、`packman/config.packman.xml`、`rtxremix-java/README.md`、`rtxremix-java/native/build_native.bat`、`rtxremix-java/native/include/remix_c.h`、`rtxremix-java/native/remixbridge.cpp`、`rtxremix-java/native/water_normals.cpp`、`rtxremix-java/native/water_normals.h`。
+  - 上游 Java 绑定：`rtxremix-java/src/com/nvidia/rtxremix/{ErrorCode,InstanceCategoryBit,RemixAPI,RemixBridge,StructType,TextureFormat,TexturePurpose}.java`。
+  - 上游夜空与合成对照：`versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/{MinecraftClientRuntime,RemixRenderer,gl/MinecraftOpenGlGraphicsIntegration}.java` 与 `renderer-core/src/com/nvidia/rtxremix/minecraft/sky/SkyRenderer.java#updateAtmosphericDomeLight,publishSkyDome`。
+  - 本地适配：`renderer-core/src/com/nvidia/rtxremix/core/TranslucentRuntimeCapabilities.java`、`src/main/java/com/nvidia/rtxremix/gtnh/client/{RuntimeCompatibility,RemixSession}.java`、`tools/{Stage-RemixRuntime,Build-RemixBridge}.ps1`。
+- **Porting Strategy（A–E 分类）**
+  - **A 类（直接复用）**：逐文件同步 `bf4d871` 的 `rtxremix-java/native/*`（含 C API `0.19.0` 头文件、JNI 桥源码与程序化水面法线生成器）以及 `ErrorCode`、`InstanceCategoryBit`、`RemixBridge`、`StructType`、`TextureFormat`（改为 Vulkan `VkFormat` 枚举值：`R8=9`、`RG8=16`、`RGBA8_UNORM=37`、`RGBA8_SRGB=43`、`BGRA8_UNORM=44`、`BGRA8_SRGB=50`、`RGBA16F=97`、`R32F=100`、`RGBA32F=109`）、`TexturePurpose`。
+  - **B 类（按官方逻辑最小适配）**：`RemixAPI.java` 在完整保留上游 `bf4d871` 方法集合的同时，新增 `resolveBridgeFile(String)` 禁止在自定义 SDK 路径缺少 `remixbridge.dll` 时静默回退 `System.loadLibrary("remixbridge")`（防止从 `PATH`/`java.library.path` 混载旧 ABI 桥）；`TranslucentRuntimeCapabilities` 保留 `PINNED_0_16_1`，新增并切换默认到 `PINNED_0_19_0`（实查 `remix_c.h` `0.19.0` 的 `remixapi_MaterialInfoTranslucentEXT` 仅新增 UV 变换字段，仍无粗糙透射字段，故维持 `roughTransmission=false`）；修正 `RetainedLightRegistryTest` 硬编码格式 `0` 为 `TextureFormat.RGBA8_UNORM`。
+  - **E 类（GTNH 安装/加载安全边界）**：新增 `RuntimeCompatibility` 在 `RemixSession.open` 加载任何原生库前校验 `d3d9.dll` AMD64 PE 架构与 `.rsrc` `ProductName` 包含 `2555bbc3`、`usdg.dll` 存在且为 AMD64、`remixbridge.dll` 导出 `0.19.0` 专属 JNI 符号（`nativeSetWorldOrigin`、`nativeGenerateWaterNormals`、`nativeGetConfigVariable`、`nativeUpdateTextureFromMemory`），并记录 SHA-256；扩展 `tools/Stage-RemixRuntime.ps1` 保留旧 `v0.1.1` 官方 JAR 校验路径并新增 `-RuntimeProfile 2555bbc3` 原子切换与 `-RollbackFrom` 完整回滚；新增 `tools/Build-RemixBridge.ps1` 从固定上游源码可复现编译 `remixbridge.dll` 并生成来源清单（明确标为 `locally_built_from_upstream_source`）。
+- **Required Differences & 兼容分支移除条件**
+  - 上游 1.21.1 通过 `MinecraftClientRuntime`（WorldRender.END）→ `RemixRenderer.compositeHostOutput` → `MinecraftOpenGlGraphicsIntegration`（`textureOverlay.render`）做整帧输出，天空照明由 `SkyRenderer.updateAtmosphericDomeLight`/`publishSkyDome` 驱动；GTNH 1.7.10 仍将可见星月夜空与照明 dome 分离，并保留 `TerrainComposite` 与 `DirectFrameProof` 同帧回退。本次不改渲染策略，以保持纯 Runtime 升级对照。
+  - `RuntimeCompatibility` 的 `2555bbc3` 版本串检查与 `Stage-RemixRuntime.ps1` 的 `v0.1.1` 双 profile 支持属于过渡期 ABI 防混载守卫；当主线全面迁至单一官方配套发布包（且官方正式 Release JAR 内嵌对应 `0.19.0`+ 桥）后，可移除旧 `v0.1.1` profile 或将 `RuntimeCompatibility` 目标版本提升至新官方发行版。
+- **Tests & 待 Codex 复核项**
+  - 离线：Gradle `test :renderer-core:test reobfJar` **307/307** 通过（含新增 `RemixBindings0190Test`、`RuntimeCompatibilityTest` 与更新后的 `TranslucentRuntimeCapabilitiesTest`）；`Stage-RemixRuntime.ps1` 离线 6 项失败安全/升级/回滚验收通过；RTX 5070 离屏 `RenderOwnershipProbe` 全通过、`NightCutoutProbe` **224/224** 通过；独立原生 `2555bbc3` 冒烟与 GPU 读回探针验证全部 8 种内存纹理格式、`13×7` 非方形、带 `rowPitch=96` 局部更新、RGBA/BGRA 通道无互换、RR 预设 `0/4/5/6` 与 `generateWaterNormals`。
+  - 实机：独立隔离实例完成 `B_functional`（11 项功能回归全过）、15 档+FG 2× 夜间树冠与白天静止/转头/横移工业框架 A/B、`experimentalUpstreamColor` 对照、4 轮 A/B/B/A 性能与真实 B→A 回滚冷启动验收，详数据见 [2555bbc3 实机 A/B 对照](BENCHMARKS.md#2026-12-19-rtx-remix-runtime-2555bbc3-与-a00da12a-实机-ab-对照) 与 [交接记录](GEMINI_HANDOFF.md)。
+  - 待 Codex 复核：`RemixAPI.resolveBridgeFile` 严格加载边界、`RuntimeCompatibility` `.rsrc` 扫描与 PE 导出解析、`Stage-RemixRuntime.ps1` 原子替换与回滚、以及 `2555bbc3` 在 720p 下约 +4.7%～+8.9% 稳态 P50 帧时间增量原因（如 `rtx.gpuResidentScene` / `rtx.sparseRendering` 差异）。
+
 ## DH 性能与渲染回归优化 Round 1（2026-12-13）
 
 - **Upstream Reference** NVIDIA `rtx-remix-minecraft` `main` `40584e2c5b849806b9c63341bac8b919dbe71b93`、发行配对 `v0.1.1`（`7d2ba9f18415a6b518b9824a3b8faa79da0d96ac` / Runtime `a00da12a` / C API `0.16.1`）、Angelica `2.2.43`（`2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6` / Celeritas `2.5.14-GTNH`）、Distant Horizons Forge17 `preview8-rple-biomes`。

@@ -32,10 +32,10 @@ Native Present 在 SDL 主线程同步调用，客户端在返回后复用呈现
 | --- | --- |
 | GTNH 旧架构 | `27d4b279ccf17868ea27ece0591436015b7ea02e` |
 | NVIDIA 公共渲染核心参考 | NVIDIA `main`，`a37b3b48602fe990e2672dd3168aa8fe82f9c3b0` |
-| GTNH Java facade 与发行 JNI | NVIDIA `v0.1.1`，`7d2ba9f18415a6b518b9824a3b8faa79da0d96ac`。`remixbridge.dll` 由现有 staging 脚本从官方发行 JAR 解包。 |
-| GTNH Windows x64 Runtime | `minecraft-rtx2-a00da12a-win64-release`，C API `0.16.1`。上述 `main` 快照也声明此 SDK 版本，JNI 源码已有额外入口。 |
+| GTNH Java facade 与 JNI 桥（本分支 `2555bbc3` 配对） | NVIDIA `bf4d8711020e01953bed13fa0eb13122ae79190e`（原 `v0.1.1` `7d2ba9f18415a6b518b9824a3b8faa79da0d96ac` 配对仍由 `Stage-RemixRuntime.ps1` 保留以支持回滚）。`remixbridge.dll` 由 `tools/Build-RemixBridge.ps1` 按固定上游 `bf4d871` 源码在本地可复现编译（来源清单标为 `locally_built_from_upstream_source`）。 |
+| GTNH Windows x64 Runtime（本分支 `2555bbc3` 配对） | 官方 Packman 包 `minecraft-rtx2-2555bbc3-win64-release`（含新增静态依赖 `usdg.dll`），C API `0.19.0`。`TextureFormat` 枚举已对齐 Vulkan `VkFormat`；`TranslucentRuntimeCapabilities.PINNED_0_19_0` 维持 `roughTransmission = false`。 |
 
-保持 Java facade、`remixbridge.dll` 和 `d3d9.dll` 的发行配对。当前发行配对已声明 `SceneInstanceAdd`、`SceneInstanceUpdate`、`SceneInstanceRemove`。`main` 新增的水面法线等 JNI 方法需要同时交付相应桥接二进制。
+保持 Java facade、`remixbridge.dll`、`usdg.dll` 和 `d3d9.dll` 的成套配对。`RemixSession.open` 在触发任何原生库加载前通过 `RuntimeCompatibility` 校验目录内 `d3d9.dll`（AMD64 PE 且 `.rsrc` `ProductName` 含 `2555bbc3`）、`usdg.dll`（AMD64 PE）与 `remixbridge.dll`（导出 `0.19.0` JNI 入口）；`RemixAPI.resolveBridgeFile` 严格限定仅从 SDK 目录加载同目录 `remixbridge.dll`，禁止静默回退 `PATH`/`java.library.path`，防止跨 ABI 混载导致函数表错位崩溃。当前 `0.19.0` 桥已暴露 `SetWorldOrigin`、`UpdateTextureFromMemory`、`GetConfigVariable` 与原生程序化 `generateWaterNormals` 入口。
 
 ## 上游对应关系
 

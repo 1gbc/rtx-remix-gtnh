@@ -1,5 +1,7 @@
 # 开发进度
 
+2026-12-19 完成 RTX Remix 底层 Runtime 升级至 NVIDIA `bf4d8711` / `minecraft-rtx2-2555bbc3-win64-release` / C API `0.19.0`（分支 `gemini/runtime-2555bbc3`，基线 `da7ebb24`）。同步上游 `bf4d871` 的原生桥源码与 Java 绑定（`TextureFormat` 对齐 `VkFormat`、`StructType` 升级至 `0.19.0`），新增可复现桥构建脚本 `tools/Build-RemixBridge.ps1`、双 profile 安装与原子回滚脚本 `tools/Stage-RemixRuntime.ps1` 及加载前 ABI 防混载校验 `RuntimeCompatibility`。**升级与功能验收通过**：307/307 JVM 单测、RTX 5070 离屏探针（`RenderOwnershipProbe` 全过、`NightCutoutProbe` 224/224）、独立原生 GPU 纹理读回冒烟、隔离 GTNH 11 项功能回归与真实 B→A 回滚冷启动全部通过；`TranslucentRuntimeCapabilities.PINNED_0_19_0` 仍无粗糙透射（`roughTransmission=false`）。**画质与性能 A/B 实测结论（与升级成功分开判定）**：在相同 GTNH 合成策略下，`2555bbc3` **未改善**午夜叶隙蓝白边与白天静止远树/工业框架闪烁（仅横移工业框架遮挡恢复 `|Δ²Y|>60` 在 DLSS Quality 下降 10.9%），且 4 轮 A/B/B/A 720p 稳态 P50 帧时间较 `a00da12a` 高约 +4.7%～+8.9%（+0.27～+0.77 ms，显存峰值持平约 7.24 GiB）；因此**暂不建议直接替换 Test**，保留在开发分支待 Codex 审查。详见 [实机 A/B 对照](BENCHMARKS.md#2026-12-19-rtx-remix-runtime-2555bbc3-与-a00da12a-实机-ab-对照)、[兼容性记录](COMPATIBILITY.md#rtx-remix-runtime-2555bbc3--c-api-0190-兼容性与回滚验证) 与 [交接记录](GEMINI_HANDOFF.md)。
+
 2026-12-15 用 GTNH 2.9.3 的三项渲染依赖完成构建与隔离实例验证。夜间降分辨率追踪在合成时校正混入镂空轮廓的照明穹顶颜色。283 项 JVM 测试和 RTX 5070 离屏回归通过。见[夜间镂空对照](BENCHMARKS.md#夜间镂空对照)。完整 2.9.3 及实际基地仍待验证。
 
 2026-12-13 [陆地分界复查](BENCHMARKS.md#陆地分界复查)。调整近远景陆地亮度过渡与网格预算，277 项测试及离屏验证通过。

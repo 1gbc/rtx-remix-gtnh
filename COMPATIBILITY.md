@@ -1,5 +1,31 @@
 # 兼容性记录
 
+## RTX Remix Runtime 2555bbc3 / C API 0.19.0 兼容性与回滚验证
+
+2026-12-19，RTX 5070（驱动 `621.24`）、GTNH 2.9.0 隔离副本、Angelica `2.2.43`、LWJGL3ify `3.0.42`、Distant Horizons `preview8-rple-biomes`、1280×720、8 区块 + DH 64。验证目标配对：上游 `bf4d8711020e01953bed13fa0eb13122ae79190e` + 官方 Packman `minecraft-rtx2-2555bbc3-win64-release`（含新增 `usdg.dll`）+ 本地按固定上游源码编译的 `0.19.0` `remixbridge.dll`。
+
+- **加载与防混载边界**：
+  - `RemixSession.open` 加载原生库前由 `RuntimeCompatibility` 核验 `d3d9.dll`（AMD64 PE 且 `.rsrc` `ProductName` 含 `2555bbc3`）、`usdg.dll`（AMD64 PE）及 `remixbridge.dll`（导出 `0.19.0` 专属 JNI 符号），并在日志输出两份 DLL 的 SHA-256。
+  - `RemixAPI.resolveBridgeFile` 严格限制只从 SDK 目录加载同目录 `remixbridge.dll`，移除缺失时静默回退 `System.loadLibrary("remixbridge")` 的路径，避免从 `PATH` 误载旧 `0.16.1` 桥。
+  - `Stage-RemixRuntime.ps1` 离线验证 6 项用例全部通过：坏包哈希拒绝、缺桥拒绝、混入旧 `0.16.1` 桥拒绝、ARM64 (`0xAA64`) 架构拒绝、保留自定义材质包/配置/禁用模组的原子升级，以及精确哈希校验回滚。
+- **C API `0.19.0` 能力与运行时配置实查**：
+  - `remixapi_MaterialInfoTranslucentEXT` 在 `0.19.0` 新增 UV 变换参数，仍**不包含**独立透明粗糙度/粗糙透射字段，因此 `TranslucentRuntimeCapabilities.PINNED_0_19_0.roughTransmission()` 保持 `false`。
+  - 独立冒烟查询 `2555bbc3` 默认值（无 `rtx.conf`）：`rtx.graphicsPreset=0`、`rtx.upscalerType=1`、`rtx.qualityDLSS=4`、`rtx.enableRayReconstruction=True`、`rtx.rayreconstruction.preset=0`、`rtx.dlfg.enable=True`、`rtx.dlfg.maxInterpolatedFrames=2`、`rtx.gpuResidentScene=False`、`rtx.sparseRendering.enableSparseRendering=False`、`rtx.localtonemap.shadows=2`、`rtx.autoExposure.evMinValue=-2`。
+  - RR 预设 `0`、`4 (D)`、`5 (E)`、`6 (F)` 均被接受并解析为对应生效值；15 档画质 + FG 2× 的实际输入/输出分辨率与 `a00da12a` 完全一致（Native/DLAA `1280×720`、TAA-U `960×540`、DLSS Auto/Quality `853×480`、Balanced `742×418`、Performance `640×360`）。
+- **隔离实机已通过的功能回归（`B_functional`，11 项全过，零静默回退）**：
+  - 真实主世界进档、非空主深度、夜空与 HUD、手持火把动态光源、折射水面、原版无色玻璃与蓝色染色玻璃、铁栏杆工业框架、单箱、猪实体、DH 远景加载（14,653 quads，120 water）；
+  - `/rtxremix off` → `/rtxremix on` 切换恢复；
+  - 昼夜切换与云影；
+  - `F3+T` 资源重载（图集/材质/水面/天空重建）；
+  - 窗口尺寸缩放 `1280×720 → 960×540 → 1280×720`；
+  - 维度切换（主世界 `0` → 下界 `-1` → 主世界 `0`）；
+  - 退回主菜单后重新进入世界；
+  - 独立原生 GPU 纹理读回（覆盖 8 种 `VkFormat` 内存纹理、`13×7` 非方形、`rowPitch=96` 局部更新、RGBA/BGRA 通道一致性与原生 `generateWaterNormals`）。
+- **真实回滚复验（B → A）**：
+  - 执行 `Stage-RemixRuntime.ps1 -RollbackFrom` 将隔离实例从 `2555bbc3` 还原至 `a00da12a` + `da7ebb2`，复核 `d3d9.dll`、`remixbridge.dll`、模组 JAR 哈希完全还原且 `usdg.dll` 清理干净；随后冷启动进入主世界（`A_rollback_smoke`）正常输出 818 帧 RTX 主地形（0 次宿主回退）并完成 `A_perf2` 性能轮次。
+- **本次未覆盖 / 待测范围**：
+  - 纯 Forge（无 Angelica）环境、Angelica Vanilla-like 顶点格式、GTNH 2.9.3 完整整合包、大型工业基地/多方块机器长时运行（数小时显存趋势）、水下慢速跨水线/流水折射、以及原生 `SetWorldOrigin`/`generateWaterNormals` 接入主渲染路径后的专项验证。
+
 ### 原生实体直出实验
 
 `-Drtxremix.gtnh.pass0Entities=true` 依赖 directRtxOutput、Angelica 和 Pass 0。只允许单只无特殊状态的普通成年猪、原版单箱子或两者组合。会保留渲染器事件和非模型效果。其他实体、纹理冷启动、透明地形、非原生深度等继续保留原路径。实验不会自动启用。
