@@ -399,6 +399,10 @@ public final class RemixClient {
         return session.lightDistantTerrain(sun, sky, waves, range);
     }
 
+    static boolean stableDistantDepth() {
+        return session.stableDistantDepth();
+    }
+
     public static boolean separateDistantLayers() {
         return shadingDistantTerrain() && session.separateDistantLayers();
     }
@@ -865,6 +869,20 @@ public final class RemixClient {
         } catch (RuntimeException | LinkageError error) {
             fail(error);
         }
+    }
+
+    public static Runnable closeBeforeDisplay() {
+        Runnable finish = session == null ? null : session.deferNativeShutdown();
+        shutdown();
+        if (finish == null) return null;
+        return () -> {
+            try {
+                finish.run();
+                LOG.info("RTX Remix native presentation closed after window destruction.");
+            } catch (RuntimeException | LinkageError error) {
+                LOG.error("RTX Remix shutdown after display close failed", error);
+            }
+        };
     }
 
     public static void shutdown() {

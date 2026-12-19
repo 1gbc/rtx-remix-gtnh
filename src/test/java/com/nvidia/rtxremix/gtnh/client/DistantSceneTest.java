@@ -202,6 +202,28 @@ class DistantSceneTest {
     }
 
     @Test
+    void incompleteCaptureCannotProveTheWholeDistantLayer() {
+        var fake = new com.nvidia.rtxremix.core.FakeRendererScene(true);
+        try (var indices = new com.nvidia.rtxremix.core.QuadIndexBuffer(ByteBuffer::allocateDirect, b -> {})) {
+            var uploader = new com.nvidia.rtxremix.core.MeshUploader(indices, ByteBuffer::allocateDirect, b -> {});
+            var ds = new DistantScene(fake.scene, uploader, new RecordingWaterHost(fake.scene), 100, 100);
+            var cam = cameraAt(0.5, 100, 0.5);
+            byte[] tile = makeTileData(4, 0, 0, 32, 0, 32);
+            for (int frame = 0; frame < 4; frame++) {
+                ds.begin();
+                ds.capture(tile, 0, 0, 256);
+                if (frame == 1) ds.capture(null, 0, 0, 0);
+                if (frame == 2) ds.capture(tile, 16, 0, 256);
+                assertTrue(ds.draw(cam, 8, null));
+                assertEquals(frame == 0 || frame == 3, ds.submittedAll());
+                assertEquals(1, ds.shownTileCount());
+            }
+            ds.hideAll();
+            assertFalse(ds.submittedAll());
+        }
+    }
+
+    @Test
     void fixedOriginTurningAndEmptyFramesKeepInstancesAndWaterMasksConsistent() {
         var fake = new com.nvidia.rtxremix.core.FakeRendererScene(true);
         try (var indices = new com.nvidia.rtxremix.core.QuadIndexBuffer(ByteBuffer::allocateDirect, b -> {})) {
@@ -216,6 +238,7 @@ class DistantSceneTest {
             ds.begin();
             ds.capture(north, 0, 0, -256);
             assertTrue(ds.draw(cam, 8, null));
+            assertTrue(ds.submittedAll());
             assertEquals(1, fake.activeInstances.size());
             assertEquals(1, ds.waterMasks().size());
             assertEquals(1, ds.buildCount());
@@ -240,7 +263,9 @@ class DistantSceneTest {
 
             // Frame 4: empty visible frame (looking straight up at sky) -> 0 active instances, 0 water masks.
             ds.begin();
+            assertFalse(ds.submittedAll());
             assertFalse(ds.draw(cam, 8, null));
+            assertFalse(ds.submittedAll());
             assertEquals(0, fake.activeInstances.size());
             assertEquals(0, ds.waterMasks().size());
             assertEquals(0, ds.shownTileCount());
@@ -266,12 +291,14 @@ class DistantSceneTest {
             ds.capture(west, -176, 0, 0);
             assertTrue(ds.draw(camPos, 8, null));
             assertEquals(1, ds.shownTileCount(), "Only 1 tile fits in 10-quad upload budget on frame 1");
+            assertFalse(ds.submittedAll());
 
             // Frame 2 at same chunk: second tile uploads too.
             ds.begin();
             ds.capture(east, 112, 0, 0);
             ds.capture(west, -176, 0, 0);
             assertTrue(ds.draw(camPos, 8, null));
+            assertTrue(ds.submittedAll());
             assertEquals(2, ds.shownTileCount());
             assertEquals(2, fake.activeInstances.size());
             assertEquals(2, ds.waterMasks().size());
@@ -359,6 +386,7 @@ class DistantSceneTest {
                 assertEquals(i < 30 ? 1 : 2, fake.activeInstances.size());
                 assertEquals(i < 31 ? 1 : i < 91 ? 2 : 3, host.createdMasks);
                 assertEquals(i < 91 ? 0 : 1, ds.waterMasks().size());
+                assertEquals(i >= 91, ds.submittedAll());
                 assertEquals(i < 91 ? 0 : 1, ds.releaseCount());
                 fake.presentAndRelease();
             }
@@ -461,12 +489,14 @@ class DistantSceneTest {
             ds.capture(secondary, 300, 0, 0);
             assertTrue(ds.draw(cam1, 8, null));
             assertEquals(buildsAtCap, ds.buildCount(), "Over-cap tile must not rebuild repeatedly at same chunk");
+            assertFalse(ds.submittedAll());
 
             // Frame 3: change radius (chunks 8 -> 12) so primary (at x=200) must rebuild itself (still 8 quads):
             // effectiveResident = 8 - 8 = 0, 0 + 8 <= 10 -> MUST succeed replacing itself!
             ds.begin();
             ds.capture(primary, 200, 0, 0);
             assertTrue(ds.draw(cam1, 12, null));
+            assertTrue(ds.submittedAll());
             assertEquals(8, ds.residentQuads());
             assertEquals(1, fake.activeInstances.size());
 

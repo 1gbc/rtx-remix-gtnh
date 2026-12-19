@@ -2128,6 +2128,23 @@ final class RenderOwnershipProbe {
                         0, 0, null, false, true, null, false) && readColor(11) == HOST_BLEND
                         && readColor(12) == HOST_OVERLAY && readDepth(11) == 1f,
                         "closer DH surface supplies its own color when the traced mesh is incomplete");
+                composite.reconstruction(true);
+                for (boolean complete : new boolean[] {false, true, false}) {
+                    composite.distantRtx(70f, 0f, 0f, -1L, -1L, complete);
+                    colors(hostColor, host);
+                    require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                            0, 0, null, false, true, null, false)
+                            && readColor(11) == (complete ? RTX : HOST_BLEND)
+                            && readColor(12) == HOST_OVERLAY && readDepth(11) == 1f,
+                            "a mismatched ray needs current, complete DH submission outside the clipped rim");
+                }
+                composite.distantRtx(100f, 0f, 0f, -1L, -1L, true);
+                colors(hostColor, host);
+                require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                        0, 0, null, false, true, null, false) && readColor(11) == HOST_BLEND,
+                        "full submission does not cover clipped inner terrain");
+                composite.distantRtx(100f, 0f, 0f, -1L, -1L);
+                composite.reconstruction(false);
                 int fullLod = texture(GL_R32F);
                 try {
                     float[] samples = new float[WIDTH];
@@ -2273,6 +2290,24 @@ final class RenderOwnershipProbe {
                         0, 0, null, false, true, null, false), "layered night canopy");
                 require((readColor(4, 4) == 0) == miss, "only correct a mixture with a diagonal sky miss " + miss + " rgb=" + Integer.toHexString(readColor(4, 4)));
                 require(readColor(4, 5) == 0x0000ff, "retain unrelated saturated blue material");
+            }
+            // A flat raster depth can still be a layered cutout. Moving the one
+            // sky ray must not toggle between a star and the foreground.
+            glClearTexImage(depth, 0, GL_DEPTH_COMPONENT, GL_FLOAT, stack.floats(OPAQUE));
+            glClearTexSubImage(color, 0, 3, 4, 0, 1, 1, 1, GL_RGBA, GL_FLOAT, stack.floats(0.6f, 0.4f, 0.2f, 1f));
+            glClearTexSubImage(color, 0, 5, 4, 0, 1, 1, 1, GL_RGBA, GL_FLOAT, stack.floats(0.2f, 0.4f, 0.1f, 1f));
+            glClearTexSubImage(color, 0, 2, 4, 0, 1, 1, 1, GL_RGBA, GL_FLOAT, stack.floats(1f, 1f, 1f, 1f));
+            for (int phase : new int[]{2, 4, 0, -1}) {
+                glClearTexImage(host, 0, GL_RGBA, GL_FLOAT, stack.floats(1f, 1f, 1f, 1f));
+                glClearTexImage(rays, 0, GL_RED, GL_FLOAT, stack.floats(OPAQUE));
+                if (phase >= 0) glClearTexSubImage(rays, 0, phase, phase, 0, 1, 1, 1, GL_RED, GL_FLOAT, stack.floats(1f));
+                composite.captureTerrainPreview(target, true);
+                composite.markNightSky(target);
+                require(composite.drawTerrain(target, color, rays, 0.05f, 256f, false,
+                        0, 0, null, false, true, null, false), "night cutout with flat host depth");
+                require((readColor(4, 4) == 0) == (phase >= 0), "use only the current frame's sky coverage");
+                require(readColor(3, 4) == 0x996633 && (readColor(5, 4) >> 8) == 0x3366
+                        && readColor(2, 4) == 0xffffff, "retain torchlit surfaces, leaves and white emitters");
             }
         } finally {
             glBindFramebuffer(GL_FRAMEBUFFER, 0);

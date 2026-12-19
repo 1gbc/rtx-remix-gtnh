@@ -17,6 +17,7 @@ import java.util.List;
 public abstract class MinecraftMixin {
     @Shadow private List<IResourcePack> defaultResourcePacks;
     @Unique private boolean remixGtnh$checkedMaterialPack;
+    @Unique private Runnable remixGtnh$finishNativeShutdown;
 
     @Inject(method = "refreshResources", at = @At("HEAD"))
     private void remixGtnh$addMaterialPack(CallbackInfo ci) {
@@ -31,7 +32,19 @@ public abstract class MinecraftMixin {
 
     @Inject(method = "shutdownMinecraftApplet", at = @At("HEAD"), require = 0)
     private void remixGtnh$closeBeforeDisplay(CallbackInfo ci) {
-        RemixClient.shutdown();
+        // Release interop with a current GL context. Keep Native Present alive
+        // while SDL destroys the parent of the Runtime-owned child window.
+        remixGtnh$finishNativeShutdown = RemixClient.closeBeforeDisplay();
+    }
+
+    @Inject(method = "shutdownMinecraftApplet", at = {
+            @At(value = "INVOKE", target = "Lorg/lwjgl/opengl/Display;destroy()V", shift = At.Shift.AFTER, remap = false),
+            @At(value = "INVOKE", target = "Lorg/lwjglx/opengl/Display;destroy()V", shift = At.Shift.AFTER, remap = false)
+    }, require = 0)
+    private void remixGtnh$closeAfterDisplay(CallbackInfo ci) {
+        Runnable finish = remixGtnh$finishNativeShutdown;
+        remixGtnh$finishNativeShutdown = null;
+        if (finish != null) finish.run();
     }
 
     @Inject(method = "runGameLoop", at = @At(value = "INVOKE",

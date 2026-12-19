@@ -105,6 +105,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             ? new EarlyEntityProbe() : null;
     private final TessellatorColorHandoff tessellatorColor;
     private final boolean nativePresent;
+    private boolean deferNativeShutdown;
     private final boolean directOutputExperiment;
     private boolean directOutputFailed;
     private final OffscreenResizeWindow resizeWindow;
@@ -400,7 +401,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         this.api = api;
         this.interop = interop;
         this.composite = composite;
-        composite.reconstruction("1".equals(api.getConfigVariableResolved("rtx.upscalerType")));
+        composite.reconstruction(GraphicsSettings.reconstructedColor(api.getConfigVariableResolved("rtx.upscalerType")));
         underwaterLook = new UnderwaterLook(api, gameDirectory);
         this.nativePresent = nativePresent;
         presentCall = () -> api.present(present);
@@ -490,6 +491,12 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     boolean separateDistantLayers() {
         return distantTerrain && composite.hasDistantDepth() && !cameraUnderwater;
+    }
+
+    boolean stableDistantDepth() {
+        // DH binds the terrain shader before it publishes this frame's depth.
+        // Only opt in after observing the optional depth hook on this session.
+        return dhProjection != null && !unknownDhProjection && !cameraUnderwater;
     }
 
     boolean preserveDistantTranslucency() {
@@ -849,7 +856,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             if (distantScene.draw(camera, lodChunks, minecraft.theWorld)) {
                 var rim = distantScene.rim();
                 composite.distantRtx(lodChunks * 16f, (float)(rim.cx - camera.eyeX()),
-                        (float)(rim.cz - camera.eyeZ()), rim.land, rim.water);
+                        (float)(rim.cz - camera.eyeZ()), rim.land, rim.water, distantScene.submittedAll());
                 distantDrawn = true;
             }
         } else {
@@ -2348,7 +2355,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                     api.setConfigVariable(GraphicsSettings.DLFG_ENABLE, "True");
                 }
             }
-            composite.reconstruction("1".equals(pendingGraphics.getOrDefault(GraphicsSettings.Option.UPSCALER,
+            composite.reconstruction(GraphicsSettings.reconstructedColor(pendingGraphics.getOrDefault(GraphicsSettings.Option.UPSCALER,
                     api.getConfigVariableResolved("rtx.upscalerType"))));
             pendingGraphics = Map.of();
         } catch (RuntimeException | LinkageError error) {
@@ -2496,6 +2503,16 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         scene.close(this);
     }
 
+    Runnable deferNativeShutdown() {
+        if (!nativePresent) return null;
+        deferNativeShutdown = true;
+        return this::shutdownNative;
+    }
+
+    private void shutdownNative() {
+        MainThreadExec.runOnMainThread(api::shutdown);
+    }
+
     @Override
     public void closeHostResources() {
         SceneCleanup.runAll(quadIndices::close, this::restoreMachineBloom,
@@ -2509,6 +2526,6 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 weather::close, underwaterLook::close, () -> { if (weatherLook != null) weatherLook.restore(); },
                 composite::close, interop::destroy,
                 // Offscreen runtime shutdown can block; its hidden window follows the process lifetime.
-                () -> { if (nativePresent) MainThreadExec.runOnMainThread(api::shutdown); });
+                () -> { if (nativePresent && !deferNativeShutdown) shutdownNative(); });
     }
 }

@@ -351,3 +351,7 @@ DLSS 地形轮廓处理兼容同帧实体形状附件和延后水面，保留形
 ### 2026-12-19 上游颜色输出实验
 
 仅供对照的 JVM 参数 `-Drtxremix.gtnh.experimentalUpstreamColor=true` 默认关闭。仅在满足整帧条件的后期地形绘制中生效。可能失去星月、雾和 DH 过渡。删除参数并重启即可恢复。GTNH 依赖的发行版 Runtime 为 a00da12a，上游 main 的 packman/remix-sdk.packman.xml 指向 2555bbc3，内存纹理格式接口有变动。本实验保留 GTNH 的 JNI 和 Runtime。
+
+## 2026-12-20 · 树冠和远景修复
+
+沿用 v0.1.1 配对的 a00da12a，无需替换 DLL 或新增启动参数。实机为独立 GTNH 2.9.0、Angelica 2.2.43、LWJGL3ify 3.0.42、DH preview8、RTX 5070。DH 着色器特征不匹配时不修改投影。冷色暗材质紧邻天空仍可能被误判。原生呈现退出改为先释放 GL 资源，窗口销毁后再关闭 Runtime，运行时的设备对象未完全释放提示仍可见。未验证完整 2.9.3、用户存档或其他显卡。

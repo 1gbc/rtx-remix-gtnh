@@ -11,6 +11,11 @@ import java.util.Map;
 import java.util.Properties;
 
 final class GraphicsSettings {
+    static boolean reconstructedColor(String upscaler) {
+        // Both DLSS (including DLAA) and TAA-U jitter the primary rays.
+        return "1".equals(upscaler) || "3".equals(upscaler);
+    }
+
     static final String DLFG_ENABLE = "rtx.dlfg.enable";
     static final String DLFG_INTERPOLATED_FRAMES = "rtx.dlfg.maxInterpolatedFrames";
     static final String MIN_INDIRECT_BOUNCES = "rtx.pathMinBounces";

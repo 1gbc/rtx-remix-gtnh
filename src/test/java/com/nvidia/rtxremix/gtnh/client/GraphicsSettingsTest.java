@@ -10,11 +10,21 @@ import java.nio.file.Path;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class GraphicsSettingsTest {
     @TempDir Path gameDirectory;
+
+    @Test
+    void onlyTemporalUpscalersUseReconstructedTerrain() {
+        assertTrue(GraphicsSettings.reconstructedColor("1"));
+        assertTrue(GraphicsSettings.reconstructedColor("3"));
+        assertFalse(GraphicsSettings.reconstructedColor("0"));
+        assertFalse(GraphicsSettings.reconstructedColor(null));
+        assertFalse(GraphicsSettings.reconstructedColor("unknown"));
+    }
 
     @Test
     void roundTripsDegreesAndPercentagesOnTheSliders() {

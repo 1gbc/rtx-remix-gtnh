@@ -818,3 +818,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** B，已验证整帧分支可选择照搬上游颜色输出语义。E，GTNH 夜间保留宿主背景，并扩展已有 displayEdge 到前后两层都有光栅深度的情况。
 - **Required Differences** 上游直接覆盖后再画额外宿主层。GTNH 的 SkyAtmosphere 在可见层另画星月，RemixSession 单独增益照明贴图。午夜直接覆盖实测出现整片蓝天。整帧实验沿用 DirectFrameProof、手持物遮罩及宿主深度，早期 Pass 0 和证据不足时沿用原流程。默认路径需要近邻射线未命中和暗色覆盖样本，避免对所有蓝色材质统一压暗。风险包括深蓝材质误判、额外读取和孤立亮点跳动。统一可见天空与主射线背景并验证 DH、雾和遮挡后再移除局部推断。
 - **Tests** Gradle、RenderOwnershipProbe 的直出天空深度、多层对角空隙和纯蓝保护、NightCutoutProbe 224 项，真实 Runtime 数据见 BENCHMARKS.md。待 Gemini 独立复核，未合入主线。
+
+## 2026-12-20 · 重建画面的夜间剪裁和远景可见性
+
+- **Upstream Reference**　NVIDIAGameWorks/rtx-remix-minecraft bf4d8711020e01953bed13fa0eb13122ae79190e，发行配对 v0.1.1 的 7d2ba9f18415a6b518b9824a3b8faa79da0d96ac，公开 dxvk-remix d454fd0814f84cfd92390469da998732fea20c02（仅源码对照），Angelica 2.2.43 的 2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6，LWJGL3ify 3.0.42 的 9de770ffe669b1b3912ae7e972e9da3bc0ac8653。DH Forge17 preview8 RPLE biomes JAR SHA-256 为 AFCBA9CB1A0B54AF327DD10F7B6D3EEA7E4D0DA391B100BCD25F8C95DB3DAB1A。
+- **Reference Files**　沿用上一节的 RemixRenderer.compositeHostOutput 与 MinecraftOpenGlGraphicsIntegration.textureOverlay.render。核对 dxvk-remix 的 src/dxvk/shaders/rtx/pass/composite/composite.comp.slang 中 applySkyContribution、src/d3d9/d3d9_swapchain.cpp 的 ResetWindowProc，renderer-core 的 RemixRendererSession.shutdown，LWJGL3ify 的 org/lwjglx/opengl/Display.destroy 与 MainThreadExec.runOnMainThread。核对实际 DH 包内 GlDhTerrainShaderProgram 设置 uFrameMod8、assets/distanthorizons/shaders/terrain/gl/vert.vert 的 TAAJitter 与 LodRenderer 的抗锯齿后处理。
+- **Porting Strategy**　B 类保留上游显示网格颜色。E 类由 TerrainComposite.displayEdge、layeredCutout、drawSkyMissTiles 和 DistantScene.draw 提供 GTNH 的稳定覆盖。原生呈现退出时先释放 GL 资源，再经 MinecraftMixin 于 Display.destroy 后在主线程关闭 Runtime。普通故障清理与离屏生命周期不变。
+- **Required Differences**　照明穹顶、可见星空和 DH 深度分别来自不同阶段。小图只判断附近是否有真实天空射线，颜色参照来自同帧显示网格。没有完整提交证据时保留 DH 深度匹配。上游能直接提供可见天空和统一覆盖时移除这些判断。若配对 Runtime 能在窗口销毁前稳定卸载，再移除分段退出。测试只证明退出顺序有效，未确认 DLL 内部崩溃的具体原因。
+- **Tests**　参见 BENCHMARKS.md 本节、DistantSceneTest、GraphicsSettingsTest、RenderOwnershipProbe 和 NightCutoutProbe。待另一方审查，未合主线。

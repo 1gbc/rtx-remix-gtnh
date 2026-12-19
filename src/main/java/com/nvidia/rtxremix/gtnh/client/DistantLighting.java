@@ -9,7 +9,7 @@ import static org.lwjgl.opengl.GL45C.*;
 public final class DistantLighting {
     private static final String ROOT = "assets/distanthorizons/shaders/terrain/gl/";
     private boolean vertexPatched;
-    private int sun = -2, sky, waves, range;
+    private int sun = -2, sky, waves, range, stableDepth;
     private static final int SKY_UNIT = 21;
     private int skyMap, useSkyMap, savedTexture, savedSampler;
     private boolean skyBound;
@@ -24,6 +24,13 @@ public final class DistantLighting {
         if (source.contains("in uvec4 irisData;") && source.contains("vNormalIndex = irisData.y;")
                 && source.contains("uint lights = meta & 0xFFu;")) {
             vertexPatched = true;
+            // DH's TAA moves the actual depth attachment by a different offset
+            // on each frame. Remix composites against an unjittered display grid.
+            // Leave both DH's setting and its color history alone.
+            if (source.contains("if (uFrameMod8 > 0)") && source.contains("TAAJitter(")) {
+                source = source.replace(main, "uniform bool remixStableDepth;\n" + main)
+                        .replace("if (uFrameMod8 > 0)", "if (uFrameMod8 > 0 && !remixStableDepth)");
+            }
             return source.replace(main, "flat out uint remixMaterial;\nout float remixSkyLight;\n" + main)
                     .replace("uint lights = meta & 0xFFu;", """
                             uint lights = meta & 0xFFu;
@@ -47,12 +54,15 @@ public final class DistantLighting {
             sky = glGetUniformLocation(program, "remixSky");
             waves = glGetUniformLocation(program, "remixWaves");
             range = glGetUniformLocation(program, "remixRange");
+            stableDepth = glGetUniformLocation(program, "remixStableDepth");
             skyMap = glGetUniformLocation(program, "remixDome");
             useSkyMap = glGetUniformLocation(program, "remixHasDome");
             if (sun >= 0) RemixClient.LOG.info("RTX Remix linked Distant Horizons terrain lighting.");
         }
         if (sun < 0) return;
-        if (!RemixClient.shadingDistantTerrain()) {
+        boolean shading = RemixClient.shadingDistantTerrain();
+        if (stableDepth >= 0) glUniform1i(stableDepth, shading && RemixClient.stableDistantDepth() ? 1 : 0);
+        if (!shading) {
             glUniform4f(sun, 0f, 0f, 0f, 0f);
             return;
         }

@@ -26,7 +26,7 @@ final class DistantScene {
     private static final int MAX_QUADS = Math.max(64_000, Math.min(4_000_000,
             Integer.getInteger("rtxremix.gtnh.dhMaxQuads", DEFAULT_MAX_QUADS)));
     private static final int UPLOAD_BUDGET_PER_FRAME = 64_000;
-    private static final int CIRCLE_CLIP_STEP = 8;
+    static final int CIRCLE_CLIP_STEP = 8;
     private static final double[] WATER_PROBE_SCALES = {1.0, 0.75, 0.5};
     private static final int[][] NORMAL = {{0,-1,0},{0,1,0},{0,0,-1},{0,0,1},{-1,0,0},{1,0,0}};
     interface WaterHost {
@@ -63,6 +63,9 @@ final class DistantScene {
     List<TerrainScene.DepthGeometry> waterMasks() { return waterMasks; }
     private final Rim rim = new Rim();
     private boolean failed;
+    private boolean captureComplete, submittedAll;
+
+    boolean submittedAll() { return submittedAll; }
 
     private static final class Tile {
         final byte[] data;
@@ -105,6 +108,8 @@ final class DistantScene {
     boolean isFailed() { return failed; }
 
     void begin() {
+        captureComplete = true;
+        submittedAll = false;
         waterMasks.clear();
         frame++;
         visible.clear();
@@ -120,18 +125,26 @@ final class DistantScene {
     }
 
     void capture(byte[] packed, int x, int y, int z) {
-        if (failed || packed == null || visible.size() >= 2048) return;
+        if (failed || packed == null || visible.size() >= 2048) {
+            captureComplete = false;
+            return;
+        }
         Tile tile = cache.get(packed);
         if (tile == null) {
             tile = new Tile(packed, x,y,z);
             cache.put(packed,tile);
         }
-        if (tile.seen == frame || tile.x != x || tile.y != y || tile.z != z) return;
+        if (tile.x != x || tile.y != y || tile.z != z) {
+            captureComplete = false;
+            return;
+        }
+        if (tile.seen == frame) return;
         tile.seen = frame;
         visible.add(tile);
     }
 
     void reset() {
+        submittedAll = captureComplete = false;
         for (Tile tile : cache.values()) releaseWater(tile);
         waterMasks.clear();
         // RendererScene.clearTerrain has already released the mesh store.
@@ -169,6 +182,7 @@ final class DistantScene {
     }
 
     void hideAll() {
+        submittedAll = false;
         waterMasks.clear();
         hidePrevious(true);
     }
@@ -235,6 +249,7 @@ final class DistantScene {
     }
 
     boolean draw(SceneCamera camera, int chunks, World world) {
+        submittedAll = false;
         waterMasks.clear();
         hidePrevious(failed);
         if (failed || visible.isEmpty()) return false;
@@ -245,6 +260,7 @@ final class DistantScene {
         rim.begin(cx, cz, radius);
         rebuildQueue.clear();
         int uploaded = 0, drawn = 0, wet = 0;
+        boolean complete = captureComplete;
         long blend = waterHost.distantBlend();
         try {
             // Single pass: show already-valid tiles immediately and collect only tiles that need rebuilding.
@@ -252,6 +268,7 @@ final class DistantScene {
                 Tile tile = visible.get(i);
                 if (tile.required > 0 && tile.clipX == cx && tile.clipZ == cz && tile.radius == radius
                         && (resident - tile.quads) + tile.required > maxQuads) {
+                    complete = false;
                     if (tile.mesh != null && tile.mesh.available()) tile.mesh.hide();
                     continue;
                 }
@@ -262,7 +279,12 @@ final class DistantScene {
                     rebuildQueue.add(tile);
                     continue;
                 }
-                if (tile.mesh == null || !tile.mesh.available()) continue;
+                if (tile.required > 0 || tile.retryDelay != 0) complete = false;
+                if (tile.mesh == null) continue;
+                if (!tile.mesh.available()) {
+                    complete = false;
+                    continue;
+                }
                 placement.setTranslation(tile.x - originX, tile.y, tile.z - originZ);
                 tile.mesh.show(placement, InstanceCategoryBit.IGNORE_BAKED_LIGHTING, blend, originX, originZ);
                 shown.add(tile);
@@ -281,13 +303,19 @@ final class DistantScene {
                         // Hide stale instances immediately so this area falls back cleanly to DH,
                         // without retiring cached meshes onto an exhausted budget/retirement queue.
                         if (!tile.retryOnly) {
+                            complete = false;
                             if (tile.mesh != null && tile.mesh.available()) tile.mesh.hide();
                             continue;
                         }
                     } else {
                         uploaded += build(tile, cx, cz, radius, world);
                     }
-                    if (tile.mesh == null || !tile.mesh.available()) continue;
+                    if (tile.required > 0 || tile.retryDelay != 0) complete = false;
+                    if (tile.mesh == null) continue;
+                    if (!tile.mesh.available()) {
+                        complete = false;
+                        continue;
+                    }
                     placement.setTranslation(tile.x - originX, tile.y, tile.z - originZ);
                     tile.mesh.show(placement, InstanceCategoryBit.IGNORE_BAKED_LIGHTING, blend, originX, originZ);
                     shown.add(tile);
@@ -298,10 +326,11 @@ final class DistantScene {
                 }
                 rebuildQueue.clear();
             }
+            submittedAll = drawn > 0 && complete;
             if (drawn > 0 && (logged == 0 || frame % 600 == 0)) {
                 logged++;
-                RemixClient.LOG.info("RTX Remix DH native draw: {} quads ({} water), {} visible buffers",
-                        drawn, wet, visible.size());
+                RemixClient.LOG.info("RTX Remix DH native draw: {} quads ({} water), {} visible buffers, complete={}",
+                        drawn, wet, visible.size(), submittedAll);
             }
         } catch (RuntimeException | LinkageError error) {
             rebuildQueue.clear();

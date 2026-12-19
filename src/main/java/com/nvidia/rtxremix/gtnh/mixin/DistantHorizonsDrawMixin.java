@@ -46,6 +46,8 @@ public abstract class DistantHorizonsDrawMixin {
         original.call(buffer);
         if (remixGtnh$position && buffer instanceof DistantMeshSource source) {
             RemixClient.distantBuffer(source.remixGtnh$lodVertices(), remixGtnh$x, remixGtnh$y, remixGtnh$z);
+        } else {
+            RemixClient.distantBuffer(null, 0, 0, 0);
         }
     }
 }
