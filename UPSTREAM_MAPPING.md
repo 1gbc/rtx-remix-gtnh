@@ -810,3 +810,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** B 类复用显示网格上的重建颜色，E 类适配独立 DH 层。TerrainComposite.tracedLand 在中心射线不匹配时只查相邻深度，始终使用原显示位置颜色。沿用 DH 距离容差和已有回退。
 - **Required Differences** GTNH 的 DH 缓冲可能超出上传预算，仍需几何证据。形状与延后水面已在像素层处理，不再关闭全屏重建。部分覆盖时继续验证命中区块，天空侧允许轮廓拒绝越界射线。风险为相近深度不同表面误判、额外采样和移动遮挡处的残影。获得统一全场景覆盖或显示分辨率覆盖标记后移除局部深度推断。
 - **Tests** RenderOwnershipProbe 的 DH 抖动和形状附件场景、NightCutoutProbe、主世界副本与转动对照见 BENCHMARKS.md。待 Gemini 复核缺失区块及遮挡切换。
+
+## 2026-12-19 整帧颜色与多层夜间剪裁
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft bf4d8711020e01953bed13fa0eb13122ae79190e，NVIDIAGameWorks/dxvk-remix d454fd0814f84cfd92390469da998732fea20c02（本地源码对照，未认定为实例 DLL 对应版本）。
+- **Reference Files** versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/ 下的 MinecraftClientRuntime.renderAndSubmitFrame 调用点、RemixRenderer.compositeHostOutput、gl/MinecraftOpenGlGraphicsIntegration 的 textureOverlay.render，renderer-core/src/com/nvidia/rtxremix/minecraft/sky/SkyRenderer.updateAtmosphericDomeLight 和 publishSkyDome。dxvk-remix 的 src/dxvk/shaders/rtx/pass/composite/composite.comp.slang 主射线未命中分支优先使用活动 dome，rtx_render/rtx_composite.h 的 skyUseProbeForPrimaryRays 在该分支无效。
+- **Porting Strategy** B，已验证整帧分支可选择照搬上游颜色输出语义。E，GTNH 夜间保留宿主背景，并扩展已有 displayEdge 到前后两层都有光栅深度的情况。
+- **Required Differences** 上游直接覆盖后再画额外宿主层。GTNH 的 SkyAtmosphere 在可见层另画星月，RemixSession 单独增益照明贴图。午夜直接覆盖实测出现整片蓝天。整帧实验沿用 DirectFrameProof、手持物遮罩及宿主深度，早期 Pass 0 和证据不足时沿用原流程。默认路径需要近邻射线未命中和暗色覆盖样本，避免对所有蓝色材质统一压暗。风险包括深蓝材质误判、额外读取和孤立亮点跳动。统一可见天空与主射线背景并验证 DH、雾和遮挡后再移除局部推断。
+- **Tests** Gradle、RenderOwnershipProbe 的直出天空深度、多层对角空隙和纯蓝保护、NightCutoutProbe 224 项，真实 Runtime 数据见 BENCHMARKS.md。待 Gemini 独立复核，未合入主线。

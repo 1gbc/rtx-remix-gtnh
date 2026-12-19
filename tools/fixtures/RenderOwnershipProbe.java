@@ -1266,6 +1266,22 @@ final class RenderOwnershipProbe {
             require(readColor(WIDTH - 1) == HOST_BACKGROUND,
                     "DLSS direct output preserves host sky without hand");
 
+            String key = "rtxremix.gtnh.experimentalUpstreamColor";
+            String previous = System.setProperty(key, "true");
+            try {
+                colors(hostColor, host);
+                depths(hostDepth, raster);
+                composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.DEPTH_ONLY);
+                require(composite.checkpointLateRaster(target), "upstream overlay checkpoint");
+                require(composite.drawTerrain(target, rayColor, reducedDepth, 0.05f, 256f, false, 0, 0, null,
+                        true, true, null, false, direct), "upstream overlay draw");
+                require(readColor(WIDTH - 1) == RTX && readDepth(WIDTH - 1) == 1.0f,
+                        "upstream overlay includes dome color while retaining host sky depth");
+            } finally {
+                if (previous == null) System.clearProperty(key);
+                else System.setProperty(key, previous);
+            }
+
             // Extended Remix far plane (2048m vs host 256m) must trace distant DH mountains at 600m
             // without breaking near host terrain depth matching or overwriting host depth.
             int dhColor = texture(GL_RGBA8), dhDepth = texture(GL_R32F);
@@ -2237,6 +2253,26 @@ final class RenderOwnershipProbe {
                         shape, 0, null, false, true, null, false), "reconstructed terrain composite");
                 require(readColor(4, 4) == RTX, "raster edge retains reconstructed foreground at " + hit);
                 require(readColor(5, 4) == 0xffffff, "raster edge retains sky at " + hit);
+            }
+            glTextureParameteri(rays, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTextureParameteri(rays, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            // The raster sees a second leaf instead of sky on the right.
+            glClearTexImage(depth, 0, GL_DEPTH_COMPONENT, GL_FLOAT, stack.floats(0.96f));
+            glClearTexSubImage(depth, 0, 0, 0, 0, 5, 9, 1, GL_DEPTH_COMPONENT, GL_FLOAT, stack.floats(OPAQUE));
+            glClearTexImage(color, 0, GL_RGBA, GL_FLOAT, stack.floats(0f, 0f, 0f, 1f));
+            glClearTexSubImage(color, 0, 6, 6, 0, 1, 1, 1, GL_RGBA, GL_FLOAT, stack.floats(0.3f, 0.5f, 0.7f, 1f));
+            glClearTexSubImage(color, 0, 4, 4, 0, 1, 1, 1, GL_RGBA, GL_FLOAT, stack.floats(0.15f, 0.25f, 0.35f, 1f));
+            glClearTexSubImage(color, 0, 4, 3, 0, 1, 1, 1, GL_RGBA, GL_FLOAT, stack.floats(0f, 0f, 1f, 1f));
+            for (boolean miss : new boolean[]{false, true}) {
+                glClearTexImage(host, 0, GL_RGBA, GL_FLOAT, stack.floats(1f, 1f, 1f, 1f));
+                glClearTexImage(rays, 0, GL_RED, GL_FLOAT, stack.floats(OPAQUE));
+                if (miss) glClearTexSubImage(rays, 0, 3, 3, 0, 1, 1, 1, GL_RED, GL_FLOAT, stack.floats(1f));
+                composite.captureTerrainPreview(target, true);
+                composite.markNightSky(target);
+                require(composite.drawTerrain(target, color, rays, 0.05f, 256f, false,
+                        0, 0, null, false, true, null, false), "layered night canopy");
+                require((readColor(4, 4) == 0) == miss, "only correct a mixture with a diagonal sky miss " + miss + " rgb=" + Integer.toHexString(readColor(4, 4)));
+                require(readColor(4, 5) == 0x0000ff, "retain unrelated saturated blue material");
             }
         } finally {
             glBindFramebuffer(GL_FRAMEBUFFER, 0);

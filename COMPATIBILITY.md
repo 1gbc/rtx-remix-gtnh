@@ -347,3 +347,7 @@ DH 轮廓稳定处理仅在独立 DH 颜色与深度生效且 RTX 深度分辨�
 适用于普通不透明地形 DLSS / DLAA 合成。early Pass 0、水、延迟透明和特殊形状沿用原路径。Forge 无 Angelica 时白天远树仍有闪烁。2.9.3 依赖构建通过，实机仅测 2.9.0 无 DH。
 
 DLSS 地形轮廓处理兼容同帧实体形状附件和延后水面，保留形状、水、玻璃和后绘覆盖检查。
+
+### 2026-12-19 上游颜色输出实验
+
+仅供对照的 JVM 参数 `-Drtxremix.gtnh.experimentalUpstreamColor=true` 默认关闭。仅在满足整帧条件的后期地形绘制中生效。可能失去星月、雾和 DH 过渡。删除参数并重启即可恢复。GTNH 依赖的发行版 Runtime 为 a00da12a，上游 main 的 packman/remix-sdk.packman.xml 指向 2555bbc3，内存纹理格式接口有变动。本实验保留 GTNH 的 JNI 和 Runtime。

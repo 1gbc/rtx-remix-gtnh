@@ -69,6 +69,7 @@ final class TerrainComposite implements AutoCloseable {
             uniform bool preserveBackground;
             uniform bool nightCutouts;
             uniform bool reconstructedTerrain;
+            uniform bool upstreamColor;
             uniform vec2 distantFadeRange;
             uniform float distantRtxStart;
             uniform uvec4 rimCoverage;
@@ -824,6 +825,34 @@ final class TerrainComposite implements AutoCloseable {
                 float column = lod > front + 0.25 ? lod - front : -1.0;
                 return applyAerialPerspective(scatterWaterColumn(rgb, column), front);
             }
+            // In a layered canopy the raster sees another leaf through a hole,
+            // while the primary ray reaches the dome. Look for both a real ray
+            // miss and a dark covered sample before correcting that mixture.
+            vec3 layeredCutout(ivec2 pixel, ivec2 ray, ivec2 size, vec3 rgb) {
+                if (dot(rgb,rgb) < 0.004) return rgb;
+                vec3 dome = vec3(0), dark = rgb;
+                const ivec2 axes[8] = ivec2[8](ivec2(1,0),ivec2(-1,0),ivec2(0,1),ivec2(0,-1),
+                        ivec2(1,1),ivec2(-1,1),ivec2(1,-1),ivec2(-1,-1));
+                for (int k=1; k<=4; k*=2) for (int i=0; i<8; ++i) {
+                    ivec2 offset = axes[i]*k;
+                    ivec2 tap = ray + offset * ivec2(1,-1);
+                    if (any(lessThan(tap,ivec2(0))) || any(greaterThanEqual(tap,size))) continue;
+                    vec4 v = texelFetch(remixColor,tap,0);
+                    if (checkRemixAlpha && v.a != 1.0) continue;
+                    float d = textureLod(remixDepth, (vec2(tap)+0.5)/size, 0.0).r;
+                    if (d >= 1.0 && dot(v.rgb,v.rgb) > dot(dome,dome)) dome = v.rgb;
+                    if (surface(texelFetch(terrainDepth,pixel + offset,0).r)
+                            && dot(v.rgb,v.rgb) < dot(dark,dark)) dark = v.rgb;
+                }
+                if (dot(dome,dome) < 0.01 || dot(dark,dark) > 0.04) return rgb;
+                vec3 span = dome-dark, delta = rgb-dark;
+                float f = dot(delta,span)/max(dot(span,span),0.0001);
+                float weight = (1.0-smoothstep(0.04,0.10,length(delta-f*span)))
+                        * smoothstep(0.01,0.03,dot(dome,dome))
+                        * (1.0-smoothstep(0.01,0.04,dot(dark,dark)))
+                        * smoothstep(0.03,0.12,f) * (1.0-smoothstep(1.5,2.5,f));
+                return mix(rgb,dark,weight);
+            }
             // Reconstructed color lives on the display grid. A jittered primary ray can
             // miss this pixel even at 1:1 (DLAA); use the raster silhouette for coverage.
             bool displayEdge(ivec2 pixel, float host, float hit, bool verified, out vec3 lit) {
@@ -844,7 +873,7 @@ final class TerrainComposite implements AutoCloseable {
                 vec4 inside = min(min(a,b),min(c,d));
                 float nearest = min(min(inside.x,inside.y),min(inside.z,inside.w));
                 float farthest = max(max(outside.x,outside.y),max(outside.z,outside.w));
-                if (!surface(nearest) || viewDepth(farthest) < viewDepth(nearest)*1.20) return false;
+                if (!surface(nearest) || viewDepth(farthest) < viewDepth(nearest)*(nightCutouts ? 1.06 : 1.20)) return false;
                 if (sky) {
                     // Preserve isolated RTX-only geometry away from the raster edge.
                     if (!surface(hit) || viewDepth(nearest) <= z * 1.08) discard;
@@ -865,6 +894,7 @@ final class TerrainComposite implements AutoCloseable {
                     }
                     if (!supported) return false;
                 }
+                if (nightCutouts) rgb = layeredCutout(pixel, ray, size, rgb);
                 if (nightCutouts && farthest >= 1.0) {
                     // Select both references on the same non-jittered grid as the output.
                     vec3 dome = vec3(0), foreground = rgb;
@@ -914,6 +944,12 @@ final class TerrainComposite implements AutoCloseable {
                     float rayDepthRaw = nativeDepth || earlyPass0 ? texelFetch(remixDepth, ray, 0).r : texture(remixDepth, tracedUv).r;
                     float rayDepth = hostDepthFromRemix(rayDepthRaw);
                     float hostDepth = earlyPass0 ? rayDepth : texelFetch(terrainDepth, pixel, 0).r;
+                    // Upstream's full color overlay, gated by GTNH's frame proof and hand mask.
+                    if (upstreamColor && !earlyPass0) {
+                        color = vec4(rgb, 1.0);
+                        gl_FragDepth = hostDepth;
+                        return;
+                    }
                     if (!earlyPass0 && lodRadius > 0.0 && !surface(hostDepth)) {
                         float z = lodViewDepth(uv);
                         float waterFront;
@@ -1239,7 +1275,7 @@ final class TerrainComposite implements AutoCloseable {
     private final int legacyDepthCut;
     private final int seedRemixDepth;
     private final int checkRemixAlpha;
-    private final int directProofGroups;
+    private final int directProofGroups, upstreamColor;
     private final int earlyPass0, hostTerrainColor;
     private final int preserveBackground, nightCutouts, reconstructedTerrain;
     private boolean reconstruction;
@@ -1361,6 +1397,7 @@ final class TerrainComposite implements AutoCloseable {
         seedRemixDepth = glGetUniformLocation(program, "seedRemixDepth");
         checkRemixAlpha = glGetUniformLocation(program, "checkRemixAlpha");
         directProofGroups = glGetUniformLocation(program, "directProofGroups");
+        upstreamColor = glGetUniformLocation(program, "upstreamColor");
         earlyPass0 = glGetUniformLocation(program, "earlyPass0");
         hostTerrainColor = glGetUniformLocation(program, "hostTerrainColor");
         glProgramUniform1i(program, glGetUniformLocation(program, "lodDepth"), LOD_UNIT);
@@ -2091,6 +2128,8 @@ final class TerrainComposite implements AutoCloseable {
             if (proof != 0) glBindTextureUnit(SECTION_TEXTURE_UNIT, proof);
             int proofGroups = proof != 0 ? DirectFrameProof.groupCount(width, height) : 0;
             glProgramUniform1ui(program, directProofGroups, proofGroups);
+            glProgramUniform1i(program, upstreamColor, proofGroups != 0 && !early
+                    && Boolean.getBoolean("rtxremix.gtnh.experimentalUpstreamColor") ? 1 : 0);
             if (early) {
                 if (pass0Query == 0) pass0Query = glCreateQueries(GL_ANY_SAMPLES_PASSED);
                 if (pass0Query == 0) return false;
