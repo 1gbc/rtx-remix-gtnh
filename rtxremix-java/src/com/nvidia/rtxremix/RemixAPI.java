@@ -7,6 +7,7 @@ package com.nvidia.rtxremix;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Collection;
+import java.util.Map;
 
 /**
  * Main RTX Remix API class providing access to Remix functionality.
@@ -24,10 +25,6 @@ import java.util.Collection;
  * </pre>
  */
 public class RemixAPI {
-    public static final int VERSION_MAJOR = 0;
-    public static final int VERSION_MINOR = 16;
-    public static final int VERSION_PATCH = 1;
-
     /**
      * Fits every value except long hash lists, so most reads through
      * {@link #getConfigVariableResolved(String)} take one call.
@@ -111,27 +108,99 @@ public class RemixAPI {
         return redaction.blankedValues();
     }
 
-    private static java.io.File bindBridge(String dllPath) {
-        java.io.File dllFile = new java.io.File(dllPath);
-        if (!dllFile.exists()) {
+    /**
+     * Reports the working directory the runtime will resolve relative paths
+     * against. A JVM's {@code user.dir} is only the value at JVM start, and a
+     * launcher can override it.
+     *
+     * @param dllPath Path to the d3d9.dll file from RTX Remix; binds the JNI
+     *                bridge beside it without loading the runtime
+     * @return The process working directory
+     * @throws RemixException if the DLL cannot be found or Windows cannot
+     *                        report the directory
+     */
+    public static String processWorkingDirectory(String dllPath) {
+        bindBridge(dllPath);
+        String directory = RemixBridge.processWorkingDirectory();
+        if (directory == null) {
+            throw new RemixException("Failed to read the process working directory",
+                    ErrorCode.GENERAL_FAILURE);
+        }
+        return directory;
+    }
+
+    /**
+     * Sets variables in this process's environment, where the runtime reads
+     * the locations of its files. Call before {@link #load(String)}: the
+     * runtime reads some of them while it loads.
+     *
+     * @param dllPath   Path to the d3d9.dll file from RTX Remix; binds the JNI
+     *                  bridge beside it without loading the runtime
+     * @param variables Variable names and values
+     * @throws RemixException if the DLL cannot be found or a variable cannot
+     *                        be set
+     */
+    public static void setProcessEnvironment(String dllPath, Map<String, String> variables) {
+        bindBridge(dllPath);
+        for (Map.Entry<String, String> variable : variables.entrySet()) {
+            if (!RemixBridge.setProcessEnvironmentVariable(variable.getKey(), variable.getValue())) {
+                throw new RemixException(
+                        "Failed to set the environment variable " + variable.getKey(),
+                        ErrorCode.GENERAL_FAILURE);
+            }
+        }
+    }
+
+    /**
+     * Sets the folder for the crash files the bridge writes after a native
+     * crash. Call before {@link #load(String)}, so a crash while the runtime
+     * starts lands there too.
+     *
+     * @param dllPath   Path to the d3d9.dll file from RTX Remix; binds the JNI
+     *                  bridge beside it without loading the runtime
+     * @param directory An absolute folder whose parent exists
+     * @return false when the path is too long to leave room for a file name;
+     *         the bridge then keeps its folder, {@code crash} under the
+     *         working directory
+     * @throws RemixException if the DLL cannot be found
+     */
+    public static boolean setCrashDirectory(String dllPath, String directory) {
+        bindBridge(dllPath);
+        return RemixBridge.setCrashDirectory(directory);
+    }
+
+    /**
+     * Resolves the paired {@code remixbridge.dll} beside {@code d3d9.dll}.
+     * Never falls back to {@code java.library.path} or process {@code PATH} so an
+     * incompatible bridge from another instance or ABI version cannot be loaded silently.
+     */
+    public static java.io.File resolveBridgeFile(String dllPath) {
+        if (dllPath == null || dllPath.isEmpty()) {
+            throw new RemixException("Remix DLL path is empty", ErrorCode.LOAD_LIBRARY_FAILURE);
+        }
+        java.io.File dllFile = new java.io.File(dllPath).getAbsoluteFile();
+        if (!dllFile.isFile()) {
             throw new RemixException("Remix DLL not found: " + dllPath,
                     ErrorCode.LOAD_LIBRARY_FAILURE);
         }
-
-        // Load our JNI bridge DLL from the same directory as d3d9.dll
-        String parentDir = dllFile.getParent();
-        if (parentDir != null) {
-            String bridgePath = parentDir + java.io.File.separator + "remixbridge.dll";
-            java.io.File bridgeFile = new java.io.File(bridgePath);
-            if (bridgeFile.exists()) {
-                System.load(bridgeFile.getAbsolutePath());
-            } else {
-                // Try loading from java.library.path
-                System.loadLibrary("remixbridge");
-            }
-        } else {
-            System.loadLibrary("remixbridge");
+        java.io.File parentDir = dllFile.getParentFile();
+        if (parentDir == null) {
+            throw new RemixException("Remix DLL has no parent directory: " + dllPath,
+                    ErrorCode.LOAD_LIBRARY_FAILURE);
         }
+        java.io.File bridgeFile = new java.io.File(parentDir, "remixbridge.dll");
+        if (!bridgeFile.isFile()) {
+            throw new RemixException(
+                    "Paired remixbridge.dll not found beside d3d9.dll: " + bridgeFile.getAbsolutePath(),
+                    ErrorCode.LOAD_LIBRARY_FAILURE);
+        }
+        return bridgeFile;
+    }
+
+    private static java.io.File bindBridge(String dllPath) {
+        java.io.File bridgeFile = resolveBridgeFile(dllPath);
+        java.io.File dllFile = new java.io.File(dllPath).getAbsoluteFile();
+        System.load(bridgeFile.getAbsolutePath());
         // Bridge JNI symbols are now bound. Mark this so static probes
         // (tracyBegin/tracyEnd/tracyThreadName) can short-circuit safely
         // if a caller catches a downstream RemixException from initialize()
@@ -331,6 +400,47 @@ public class RemixAPI {
 
     // ─── textures ────────────────────────────────────────────────────────
 
+    public int waterNormalsTextureSize() {
+        long size = RemixBridge.waterNormalsTextureSize();
+        if (size <= 0 || size > Integer.MAX_VALUE) {
+            throw new IllegalStateException("Invalid water-normal texture size: " + size);
+        }
+        return (int) size;
+    }
+
+    /**
+     * Fills a direct buffer with the canonical RG8 water-normal flipbook, in the
+     * hemisphere octahedral encoding of {@link TexturePurpose#NORMAL_OTH}.
+     *
+     * @return native generation time in seconds
+     */
+    public double generateWaterNormals(ByteBuffer output, long seed) {
+        if (output == null || !output.isDirect()) {
+            throw new IllegalArgumentException("Water-normal output must be a direct ByteBuffer");
+        }
+        int size = waterNormalsTextureSize();
+        if (output.capacity() < size) {
+            throw new IllegalArgumentException(
+                    "Water-normal output capacity " + output.capacity() + " is less than " + size);
+        }
+        double[] timings = new double[1];
+        byte[] error = new byte[512];
+        int result = RemixBridge.generateWaterNormals(output, seed, timings, error);
+        if (result != 0) {
+            int length = 0;
+            while (length < error.length && error[length] != 0) {
+                length++;
+            }
+            String detail = new String(error, 0, length, StandardCharsets.UTF_8);
+            throw new RemixException(
+                    detail.isEmpty() ? "Water-normal generation failed" : detail,
+                    ErrorCode.GENERAL_FAILURE);
+        }
+        output.position(0);
+        output.limit(size);
+        return timings[0];
+    }
+
     public long createTextureFromMemory(TextureFromMemoryInfo info) {
         checkInitialized();
         long handle = RemixBridge.createTextureFromMemory(
@@ -507,6 +617,22 @@ public class RemixAPI {
         int result = RemixBridge.setCameraMediumMaterial(materialHandle);
         if (result != ErrorCode.SUCCESS) {
             throw new RemixException("SetCameraMediumMaterial failed", result);
+        }
+    }
+
+    /**
+     * Sets the world origin that positions in later calls are relative to. The runtime moves
+     * everything submitted before the call by the difference, so it stays in place in the world
+     * and nothing needs resubmitting.
+     *
+     * @throws RemixException with {@link ErrorCode#NOT_SUPPORTED} when the runtime's scene
+     *         configuration cannot move retained state
+     */
+    public void setWorldOrigin(double x, double y, double z) {
+        checkInitialized();
+        int result = RemixBridge.setWorldOrigin(x, y, z);
+        if (result != ErrorCode.SUCCESS) {
+            throw new RemixException("SetWorldOrigin failed", result);
         }
     }
 

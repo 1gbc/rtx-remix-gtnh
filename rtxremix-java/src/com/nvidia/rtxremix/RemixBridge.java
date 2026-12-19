@@ -20,6 +20,24 @@ public final class RemixBridge {
     private RemixBridge() {}
 
     /**
+     * @return bytes required by {@link #generateWaterNormals}
+     */
+    public static native long waterNormalsTextureSize();
+
+    /**
+     * Generates the canonical animated water-normal RG8 flipbook directly
+     * into caller-owned memory without loading or initializing the Remix runtime.
+     *
+     * @param output direct ByteBuffer with capacity of at least {@link #waterNormalsTextureSize()} bytes
+     * @param seed deterministic unsigned 64-bit seed (the default surface is 225)
+     * @param timings optional double[1] containing generation seconds
+     * @param error UTF-8 error text on failure, NUL-terminated when space permits
+     * @return zero on success; nonzero for invalid input, allocation, or internal failure
+     */
+    public static native int generateWaterNormals(
+            ByteBuffer output, long seed, double[] timings, byte[] error);
+
+    /**
      * Loads d3d9.dll via SetDllDirectory + LoadLibrary, calls
      * remixapi_InitializeLibrary to fill the vtable.
      *
@@ -42,6 +60,23 @@ public final class RemixBridge {
      */
     public static native int overwriteProcessCommandLine(String replacement);
 
+    // ─── process environment ─────────────────────────────────────────────
+
+    /**
+     * @return this process's working directory as Windows holds it, which the
+     *         runtime resolves relative paths against, or null when Windows
+     *         cannot report it
+     */
+    public static native String processWorkingDirectory();
+
+    /**
+     * Sets a variable in this process's environment block. Native code reads
+     * the block; {@code System.getenv} keeps the copy it took at JVM start.
+     *
+     * @return false when Windows rejects the name or value
+     */
+    public static native boolean setProcessEnvironmentVariable(String name, String value);
+
     // ─── crash dumps ─────────────────────────────────────────────────────
 
     /**
@@ -50,6 +85,15 @@ public final class RemixBridge {
      * that memory includes the process's launch arguments.
      */
     public static native void setCrashDumpDetail(boolean full);
+
+    /**
+     * Sets the folder the bridge writes its crash files into. Until set, it is
+     * {@code crash} under the working directory at the time of the crash.
+     *
+     * @param directory an absolute folder whose parent exists
+     * @return false when the path is too long to leave room for a file name
+     */
+    public static native boolean setCrashDirectory(String directory);
 
     // ─── lifecycle ───────────────────────────────────────────────────────
 
@@ -197,6 +241,8 @@ public final class RemixBridge {
 
     /** @param materialHandle 0 to clear the medium for the current frame */
     public static native int setCameraMediumMaterial(long materialHandle);
+
+    public static native int setWorldOrigin(double x, double y, double z);
 
     // ─── instances ───────────────────────────────────────────────────────
 

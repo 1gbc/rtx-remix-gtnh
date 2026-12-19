@@ -279,12 +279,16 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         if (hwnd == 0) throw new IllegalStateException("LWJGL3ify did not expose a Win32 window");
 
         Path runtime = gameDirectory.resolve("remix-sdk").toAbsolutePath();
-        if (!Files.isRegularFile(runtime.resolve("remixbridge.dll"))
-                || !Files.isRegularFile(runtime.resolve("d3d9.dll"))) {
-            throw new IllegalStateException("Run tools/Stage-RemixRuntime.ps1 for this game directory");
-        }
+        RuntimeCompatibility.VerifiedRuntime verifiedRuntime = RuntimeCompatibility.verifyRuntimeDirectory(runtime);
+        RemixClient.LOG.info(
+                "Verified RTX Remix runtime (C API {}): dir={} d3d9='{}' d3d9Sha256={} bridgeSha256={}",
+                RuntimeCompatibility.EXPECTED_CAPI_VERSION,
+                verifiedRuntime.runtimeDirectory(),
+                verifiedRuntime.d3d9ProductName(),
+                verifiedRuntime.d3d9Sha256(),
+                verifiedRuntime.bridgeSha256());
         ensureDxvkDriverOverride(gameDirectory, System.getProperty(MIN_NVIDIA_DRIVER_PROPERTY));
-        String dll = runtime.resolve("d3d9.dll").toString();
+        String dll = verifiedRuntime.d3d9Dll().toString();
         RemixAPI.redactCommandLineOptions(dll,
                 List.of("--username", "--accessToken", "--uuid", "--xuid", "--clientId", "--userProperties"));
         RemixAPI api = RemixAPI.load(dll);
