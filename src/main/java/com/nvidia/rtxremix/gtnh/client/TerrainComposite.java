@@ -219,6 +219,26 @@ final class TerrainComposite implements AutoCloseable {
                 }
                 return abs(estimate - distance) <= tol;
             }
+            // DH supplies display coverage. A jittered primary hit only proves
+            // that Remix drew the surface, never which display pixel owns it.
+            bool tracedLand(float z, float raw, vec2 rayUv) {
+                if (distantRtxStart <= 0.0) return false;
+                bool matched = raw > 0.0 && raw < 1.0 && lodMatches(remixViewDepth(raw));
+                if (!reconstructedTerrain) return matched && !lodSilhouette(z);
+                if (matched) return true;
+                // Retain raster lighting for missing and over-budget tiles. Search
+                // depth only, keeping the reconstructed color at the original UV.
+                ivec2 size = textureSize(remixDepth, 0);
+                ivec2 cell = ivec2(rayUv * size);
+                float tolerance = max(0.65, z * 0.008);
+                for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
+                    ivec2 tap = cell + ivec2(x,y);
+                    if (any(lessThan(tap, ivec2(0))) || any(greaterThanEqual(tap, size))) continue;
+                    float d = texelFetch(remixDepth, tap, 0).r;
+                    if (d > 0.0 && d < 1.0 && abs(remixViewDepth(d) - z) <= tolerance) return true;
+                }
+                return false;
+            }
             vec3 applyAerialPerspective(vec3 surfaceColor, float distance) {
                 if (aerialDensity <= 0.0) return surfaceColor;
                 vec2 plane = (uv * 2.0 - 1.0) * projectionSpread;
@@ -905,7 +925,7 @@ final class TerrainComposite implements AutoCloseable {
                         if (z <= 0.0 && distantRtxStart > 0.0 && surface(rayDepthRaw)
                                 && lodCylinder(remixViewDepth(rayDepthRaw)) >= distantRtxStart && lodSilhouette(z)) discard;
                         if (z > 0.0 && lodCylinder(z) >= 0.4 * lodRadius) {
-                            bool tracedLod = distantRtxStart > 0.0 && surface(rayDepthRaw) && lodMatches(remixViewDepth(rayDepthRaw)) && !lodSilhouette(z);
+                            bool tracedLod = tracedLand(z, rayDepthRaw, tracedUv);
                             if (tracedLod) {
                                 color = vec4(applyAerialPerspective(rgb, z), 1.0);
                                 gl_FragDepth = hostDepth;
@@ -1030,7 +1050,7 @@ final class TerrainComposite implements AutoCloseable {
                     if (z <= 0.0 && distantRtxStart > 0.0 && surface(tracedRaw)
                             && lodCylinder(remixViewDepth(tracedRaw)) >= distantRtxStart && lodSilhouette(z)) discard;
                     if (z > 0.0 && lodCylinder(z) >= 0.4 * lodRadius) {
-                        bool tracedLod = distantRtxStart > 0.0 && surface(tracedRaw) && lodMatches(remixViewDepth(tracedRaw)) && !lodSilhouette(z);
+                        bool tracedLod = tracedLand(z, tracedRaw, tracedUv);
                         if (tracedLod) {
                             color = vec4(applyAerialPerspective(readRemixColor(tracedUv), z), 1.0);
                             return;
@@ -1054,8 +1074,8 @@ final class TerrainComposite implements AutoCloseable {
                 }
                 vec3 edgeColor;
                 if (reconstructedTerrain && !legacyDepthCut && !matchesOwnedShape && (!hasTerrainPreview || coveredTerrain)
-                        && (!partialTerrain || fullyCoveredTerrain || (surface(rasterDepth) && sectionOwnsColor(rasterDepth,uv,false)))
-                        && displayEdge(pixel,rasterDepth,traced,coveredTerrain && fullyCoveredTerrain,edgeColor)) {
+                        && (!partialTerrain || fullyCoveredTerrain || !surface(rasterDepth) || sectionOwnsColor(rasterDepth,uv,false))
+                        && displayEdge(pixel,rasterDepth,traced,coveredTerrain && (fullyCoveredTerrain || partialTerrain),edgeColor)) {
                     color = vec4(edgeColor,1.0);
                     return;
                 }
@@ -1983,7 +2003,7 @@ final class TerrainComposite implements AutoCloseable {
             boolean keepLods = distantTerrain != null && distantTerrain.target().equals(target)
                     && distantTerrain.colorAttachment() == background;
             glProgramUniform1i(program, reconstructedTerrain, reconstruction && !early && !water && !special
-                    && leaves == 0 && handoff == null && lateTranslucency == null && shape == 0 ? 1 : 0);
+                    && leaves == 0 && handoff == null ? 1 : 0);
             glProgramUniform1i(program, nightCutouts, keepSky && !water ? 1 : 0);
             glProgramUniform1i(program, preserveBackground, keepSky || keepLods ? 1 : 0);
             // Pass 0 runs before DH's own fade. Only later composites need to restore its transition.

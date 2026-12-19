@@ -2143,6 +2143,18 @@ final class RenderOwnershipProbe {
                                 && readColor(12) == HOST_OVERLAY && readDepth(11) == 1f,
                                 "reduced DH silhouette is stable while native land keeps RTX lighting");
                     }
+                    composite.reconstruction(true);
+                    for (float hit : new float[]{0.9998f, 1f}) {
+                        grazingDepth[6] = hit;
+                        depths(lowResolutionDepth, grazingDepth);
+                        colors(hostColor, host);
+                        require(composite.drawTerrain(target, rtxColor, lowResolutionDepth, 0.05f, 256f, false,
+                                0, 0, null, false, true, null, false) && readColor(11) == RTX,
+                                "DH retains reconstructed color with neighboring support");
+                    }
+                    composite.reconstruction(false);
+                    grazingDepth[6] = 0.9998f;
+                    depths(lowResolutionDepth, grazingDepth);
                     samples[11] = 1f;
                     depths(fullLod, samples);
                     colors(hostColor, host);
@@ -2215,14 +2227,14 @@ final class RenderOwnershipProbe {
             composite.setProjection(90f, 1f);
             composite.reconstruction(true);
             glClearTexImage(color, 0, GL_RGBA, GL_UNSIGNED_BYTE, stack.bytes((byte)23, (byte)220, (byte)100, (byte)255));
-            for (float hit : new float[]{OPAQUE, 1f}) {
+            for (int shape : new int[]{0, depth}) for (float hit : new float[]{OPAQUE, 1f}) {
                 glClearTexImage(host, 0, GL_RGBA, GL_FLOAT, stack.floats(1f, 1f, 1f, 1f));
                 glClearTexImage(depth, 0, GL_DEPTH_COMPONENT, GL_FLOAT, stack.floats(1f));
                 glClearTexSubImage(depth, 0, 0, 0, 0, 5, 9, 1, GL_DEPTH_COMPONENT, GL_FLOAT, stack.floats(OPAQUE));
                 glClearTexImage(rays, 0, GL_RED, GL_FLOAT, stack.floats(hit));
                 composite.captureTerrainPreview(target, true);
                 require(composite.drawTerrain(target, color, rays, 0.05f, 256f, false,
-                        0, 0, null, false, true, null, false), "reconstructed terrain composite");
+                        shape, 0, null, false, true, null, false), "reconstructed terrain composite");
                 require(readColor(4, 4) == RTX, "raster edge retains reconstructed foreground at " + hit);
                 require(readColor(5, 4) == 0xffffff, "raster edge retains sky at " + hit);
             }

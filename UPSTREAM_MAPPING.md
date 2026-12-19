@@ -802,3 +802,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** E。沿用 Runtime 颜色重建。上游整帧覆盖无法保留 GTNH 宿主天空与待接管区块。固定夜景中远树的原始重建颜色几乎不跳变，合成后每帧约 179 像素跳变。主射线深度不能直接作为显示分辨率下的轮廓掩码。
 - **Required Differences** TerrainComposite.displayEdge 在不透明地形深度突变处使用宿主轮廓。缺少完整覆盖证明且深度不匹配时检查邻近射线。风险包括额外纹理读取和无法区分贴近轮廓的独立物体。若 Runtime 提供稳定的显示分辨率覆盖信息，优先替换局部推断。
 - **Tests** RenderOwnershipProbe.verifyReconstructedEdge 在 9×9 显示和 5×5 射线深度下切换命中与未命中。实机数据与限制见 BENCHMARKS.md 同日条目。
+
+## 2026-12-19 · DLSS 与 DH 同帧合成
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft main bf4d8711020e01953bed13fa0eb13122ae79190e，发行 v0.1.1 7d2ba9f18415a6b518b9824a3b8faa79da0d96ac（Runtime a00da12a）。公开 dxvk-remix 0f4d2788af8667965f3c417c3d79846e632cb53e 的深度接口沿用前一节结论。
+- **Reference Files** versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/RemixRenderer.compositeHostOutput、renderAdditionalHostPasses 和 gl/MinecraftOpenGlGraphicsIntegration.compositeOutput。上游用 TextureOverlay 直接展示重建颜色，天气另读深度。未找到对应的 DH 合成分支。
+- **Porting Strategy** B 类复用显示网格上的重建颜色，E 类适配独立 DH 层。TerrainComposite.tracedLand 在中心射线不匹配时只查相邻深度，始终使用原显示位置颜色。沿用 DH 距离容差和已有回退。
+- **Required Differences** GTNH 的 DH 缓冲可能超出上传预算，仍需几何证据。形状与延后水面已在像素层处理，不再关闭全屏重建。部分覆盖时继续验证命中区块，天空侧允许轮廓拒绝越界射线。风险为相近深度不同表面误判、额外采样和移动遮挡处的残影。获得统一全场景覆盖或显示分辨率覆盖标记后移除局部深度推断。
+- **Tests** RenderOwnershipProbe 的 DH 抖动和形状附件场景、NightCutoutProbe、主世界副本与转动对照见 BENCHMARKS.md。待 Gemini 复核缺失区块及遮挡切换。
