@@ -661,7 +661,9 @@ public final class TerrainScene {
             TerrainFaceLayers.separate(vertices, count);
         }
         if (layer == Layer.CUTOUT) {
-            count = TerrainFaceLayers.removeOpposingCoplanarCutoutQuads(vertices, count);
+            // RemixMeshStore submits single-sided instances. A shared leaf or frame boundary
+            // needs both windings, even when the atlas rectangle is identical.
+            count = TerrainFaceLayers.removeIdenticalQuads(vertices, count);
         }
         if (layer == Layer.TALL_GRASS && source.format() != TerrainVertexFormat.FORGE) {
             // Keep both opposite-wound quads from 1.7.10 drawCrossedSquares so single-sided terrain

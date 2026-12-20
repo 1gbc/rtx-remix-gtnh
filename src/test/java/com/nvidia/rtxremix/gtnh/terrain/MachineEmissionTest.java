@@ -174,26 +174,29 @@ class MachineEmissionTest {
     }
 
     @Test
-    void dropsOpposingCoplanarDuplicateCutoutFrameFaceWhileKeepingDistinctUv() {
-        var vertices = ByteBuffer.allocate(3 * 4 * HardcodedVertex.STRIDE);
-        // Quad 0: +Y face at y = 1.0, UV [0.25, 0.50]
+    void keepsBothSidesOfSharedCutoutBoundaryAndDropsOnlyExactCopies() {
+        int quad = 4 * HardcodedVertex.STRIDE;
+        var vertices = ByteBuffer.allocate(4 * quad);
         putHorizontalQuad(vertices, 0, 1.0f, 1.0f, 0.25f, 0.50f);
-        // Quad 1: -Y opposing coplanar face at y = 1.0, same UV -> duplicate dropped
-        putHorizontalQuad(vertices, 4 * HardcodedVertex.STRIDE, 1.0f, -1.0f, 0.25f, 0.50f);
-        // Quad 2: -Y face at y = 1.0, different UV -> kept
-        putHorizontalQuad(vertices, 8 * HardcodedVertex.STRIDE, 1.0f, -1.0f, 0.50f, 0.75f);
+        putHorizontalQuad(vertices, quad, 1.0f, 1.0f, 0.25f, 0.50f);
+        putHorizontalQuad(vertices, 2 * quad, 1.0f, -1.0f, 0.25f, 0.50f);
+        putHorizontalQuad(vertices, 3 * quad, 1.0f, -1.0f, 0.50f, 0.75f);
 
-        int remaining = TerrainFaceLayers.removeOpposingCoplanarCutoutQuads(vertices, 12);
-        assertEquals(8, remaining);
-        assertEquals(0.25f, vertices.getFloat(24), 1e-6f);
-        assertEquals(0.50f, vertices.getFloat(4 * HardcodedVertex.STRIDE + 24), 1e-6f);
+        int remaining = TerrainFaceLayers.removeIdenticalQuads(vertices, 16);
+        assertEquals(12, remaining);
+        assertEquals(3 * quad, vertices.limit());
+        assertEquals(1.0f, vertices.getFloat(16));
+        assertEquals(-1.0f, vertices.getFloat(quad + 16));
+        assertEquals(0.25f, vertices.getFloat(quad + 24));
+        assertEquals(0.50f, vertices.getFloat(2 * quad + 24));
     }
 
     private static void putHorizontalQuad(ByteBuffer buf, int base, float y, float ny, float u0, float u1) {
         float[][] xz = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
         float[][] uv = {{u0, 0}, {u1, 0}, {u1, 0.25f}, {u0, 0.25f}};
         for (int i = 0; i < 4; i++) {
-            int off = base + i * HardcodedVertex.STRIDE;
+            int corner = ny > 0 ? (4 - i) % 4 : i;
+            int off = base + corner * HardcodedVertex.STRIDE;
             buf.putFloat(off, xz[i][0]).putFloat(off + 4, y).putFloat(off + 8, xz[i][1]);
             buf.putFloat(off + 12, 0f).putFloat(off + 16, ny).putFloat(off + 20, 0f);
             buf.putFloat(off + 24, uv[i][0]).putFloat(off + 28, uv[i][1]);
