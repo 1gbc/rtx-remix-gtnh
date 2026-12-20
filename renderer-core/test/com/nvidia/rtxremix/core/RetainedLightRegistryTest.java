@@ -1,6 +1,7 @@
 package com.nvidia.rtxremix.core;
 
 import com.nvidia.rtxremix.LightInfo;
+import com.nvidia.rtxremix.TextureFormat;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -113,7 +114,7 @@ class RetainedLightRegistryTest {
             events.add("destroy light");
         }, handle -> events.add("draw light"));
         var dome = new RemixDomeLight(info -> events.add("patch texture"), textures, lights);
-        var layout = new RemixDomeLight.ImageLayout(1, 1, 0, 4);
+        var layout = new RemixDomeLight.ImageLayout(1, 1, TextureFormat.RGBA8_UNORM, 4);
         var pixels = ByteBuffer.allocateDirect(4);
 
         assertTrue(dome.upload(layout, 1f, pixels));
