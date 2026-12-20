@@ -1,5 +1,23 @@
 # Gemini → Codex 专项开发交接文档 (`GEMINI_HANDOFF.md`)
 
+## 2026-12-20 · 上游 1.0 天空穹顶与高空矩形环境光（`gemini/upstream-sky-ambient-rect`）
+
+- **目标**：消除开启 DLSS 后方块/铁栏杆/树叶与天空交界处的白边问题，按 NVIDIA 上游 1.21.1 `SkyRenderer`（`bf4d8711020e01953bed13fa0eb13122ae79190e`）将穹顶曝光恢复为 `1.0`，并将夜间天空补光迁移至高空朝下矩形环境光 `SKY_AMBIENT_RECT`；同步纳入 Codex 的昼间镂空双面修复（`TerrainFaceLayers.removeIdenticalQuads`），保持 `a00da12a` / C API `0.16.1` 发行配对不变。
+- **核心改动**：
+  1. `TerrainScene.java` / `TerrainFaceLayers.java` / `MachineEmissionTest.java`：同步 Codex 的 `removeIdenticalQuads` 修复，保留单面 `RemixMeshStore` 实例共享镂空边界的正反两面。
+  2. `SkyAtmosphere.java`：在同一异步 PBO + Fence 中额外读回 `lightingSource`（`images[3]` 或 `cloudTexture`）位于 `(0, HEIGHT)` 的 `1×1` 上半球大气均值辐亮度，提供 `hasUpperMean()` / `meanRed()` / `meanGreen()` / `meanBlue()`。
+  3. `RemixSession.java`：`skyDome` 上传与 Pass 3 增益固定为 `ATMOSPHERE_DOME_EXPOSURE = 1.0f`；在 `directionalLights` 注册 `DirectionalLight.SKY_AMBIENT`，采用高版本 `DEFAULT_DAY_AMBIENT_BOOST = 0.0f`、`DEFAULT_NIGHT_AMBIENT_BOOST = 2.5f` 与 `celestialVisibility` 过渡曲线，按 `256` 格对齐相机原点 `(snap - origin, 325.0, snap - origin)`、`8000×8000`、朝下 `(0, -1, 0)`；下界/无天空维度及零倍率时立即移除。
+  4. `SkyLightingCadenceTest.java`：补齐上游昼/夜倍率曲线、256 格网格对齐与 `LightInfoRectEXT` 几何单测。
+- **验证结果**：
+  - **JVM 单测**：300/300 通过（0 failures / 0 errors）。
+  - **RTX 5070 离屏探针**：`RenderOwnershipProbe` 全项 PASS，`NightCutoutProbe` 224/224 PASS。
+  - **RTX 5070 隔离实机（`a00da12a` Runtime）**：
+    - 昼间轮廓白边（`day_motion` 288 帧）：DLSS Quality+RR `dY>50` 像素下降 **78%**（`2,712 -> 605`），DLSS Perf+RR 下降 **75%**（`2,830 -> 715`），方块对天空边缘白边消除；
+    - 昼间水面/玻璃/石台（`functional`）：`fullY 121.3 -> 118.1`、`waterY 114.4 -> 110.3`、`stoneY 98.4 -> 96.8`、`cherryY 94.3 -> 92.0`，消除 13.9× 昼间矩形光试验导致的水面反白过曝；
+    - 夜间 16 模式（`night15` 400 帧）：DLSS Quality/Perf+RR 树冠蓝边归零（`12/13 -> 0`），死黑像素下降 **33%**，地面亮度保持一致；下界切换确认移除矩形光。
+  - **干净发布包**：`rtxremixgtnh-0.1.0-alpha.1-20261220-4.jar`（`1,090,746` bytes，零 QA 类，SHA-256 `C6381F40FB3435566995ECDF5EBC8FF2F52E8A10CC242F9B033F5EB6EC13EF97`）。
+- **待 Codex 交叉复核项**：可复测多云阴雨黄昏过渡、用户大型基地工业框与远景水体，以及是否需在图形菜单中为 `SKY_FILL` 更新中文提示文案（说明其现在专用于调整黄昏/夜间天空补光）。
+
 ## 2026-12-13 · DH 性能与渲染回归优化 Round 1：`codex/gemini-dh-performance`（基于 `e305de1` / 第 9 版 `87b55a4`）
 
 - **独立仓库 / 分支**：`D:/workmainGemini/rtx-remix-gtnh-dh-performance`（`codex/gemini-dh-performance`，未修改其他工作区、Test 实例、配置或存档）

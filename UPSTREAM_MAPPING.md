@@ -1,5 +1,13 @@
 # 上游源码映射与差异审计
 
+## 上游 1.0 天空穹顶与高空矩形环境光（2026-12-20）
+
+- **Upstream Reference** NVIDIA `rtx-remix-minecraft` `main` `bf4d8711020e01953bed13fa0eb13122ae79190e`（发行配对维持 `v0.1.1` / `7d2ba9f18415a6b518b9824a3b8faa79da0d96ac` / Runtime `a00da12a` / C API `0.16.1`）。另同步 Codex 的昼间镂空双面保留修复（`TerrainScene.java#prepareSurface` 使用 `TerrainFaceLayers.removeIdenticalQuads` 替代 `removeOpposingCoplanarCutoutQuads`）。
+- **Reference Files** 上游 `renderer-core/src/com/nvidia/rtxremix/minecraft/sky/SkyRenderer.java#publishSkyDome,publishCombinedSkyAmbient,publishSkyAmbient,skyAmbientMultiplier`、`SkySettings.java`（`domeMultiplier = 1.0f`、`DEFAULT_DAY_AMBIENT_BOOST = 0.0f`、`DEFAULT_NIGHT_AMBIENT_BOOST = 2.5f`）、`SkyLightState.java#celestialVisibility`；本地 `SkyAtmosphere.java#queueReadback,pollDome,hasUpperMean`、`RemixSession.java#ATMOSPHERE_DOME_EXPOSURE,skyAmbientMultiplier,snapSkyAmbientCoord,buildSkyAmbientRect,updateSkyAmbient,uploadAtmosphere`、`SkyLightingCadenceTest.java`。
+- **Porting Strategy** B 类（直接复用高版本架构）。将 RTX 照明穹顶（`skyDome` 与 `SkyAtmosphere` Pass 3）恢复为自然 `1.0` 曝光（移除此前 14.9× 昼间 / 3.36× 夜间穹顶过曝增益），改由 `SkyAtmosphere` 在同一异步 PBO 读回阶段读取 `sky_atmosphere.comp` 与 `cloud_sky.comp` 已写入 `(0, SKY_HEIGHT)` 的上半球大气均值辐亮度，并在 `RemixSession.directionalLights` 中按上游几何参数发布高空朝下矩形环境光 `SKY_AMBIENT`（`Y = 325.0`、`8000×8000`、`direction = (0, -1, 0)`、`volumetricRadianceScale = 1.0f`）。
+- **Required Differences** GTNH 使用相机相对原点 `(originX, originZ)`，因此矩形环境光水平坐标按 `256` 格对齐 `snapSkyAmbientCoord(eyeX/Z) - originX/Z` 以支持大坐标世界且避免每帧抖动；昼间严格沿用高版本 `DEFAULT_DAY_AMBIENT_BOOST = 0.0f`（避免高倍率矩形光在水面和玻璃产生巨幅镜面反白与石台过曝），黄昏/夜间按 `SkyLightState.celestialVisibility` 平滑启用 `DEFAULT_NIGHT_AMBIENT_BOOST = 2.5f` 并响应本地 `SKY_FILL` 滑块比例；非大气或无天空维度（下界等）及切换世界时立即移除该矩形光。
+- **Tests** 300/300 JVM 单测通过；RTX 5070 离屏 `RenderOwnershipProbe` 与 `NightCutoutProbe`（224/224）通过；RTX 5070 隔离实机（Runtime `a00da12a`）完成昼间方块-天空边缘（`SKY2_day_motion`，288 帧）、昼间水面/玻璃/下界切换（`SKY2_functional`）与夜间 16 模式树冠矩阵（`SKY_night15`，400 帧），详见 [基准对照](BENCHMARKS.md#2026-12-20-上游-10-天空穹顶与高空矩形环境光)。
+
 ## DH 性能与渲染回归优化 Round 1（2026-12-13）
 
 - **Upstream Reference** NVIDIA `rtx-remix-minecraft` `main` `40584e2c5b849806b9c63341bac8b919dbe71b93`、发行配对 `v0.1.1`（`7d2ba9f18415a6b518b9824a3b8faa79da0d96ac` / Runtime `a00da12a` / C API `0.16.1`）、Angelica `2.2.43`（`2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6` / Celeritas `2.5.14-GTNH`）、Distant Horizons Forge17 `preview8-rple-biomes`。

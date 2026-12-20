@@ -58,12 +58,38 @@ class SkyLightingCadenceTest {
     }
 
     @Test
-    void domeGainTransitionsFromNightToDayAndKeepsBaseAtZeroFill() {
-        assertEquals(3.5f, RemixSession.atmosphereDomeStrength(-0.3f, 300f), 0.0001f);
-        assertEquals(9.75f, RemixSession.atmosphereDomeStrength(-0.075f, 300f), 0.0001f);
-        assertEquals(16f, RemixSession.atmosphereDomeStrength(0f, 300f), 0.0001f);
-        assertEquals(16f, RemixSession.atmosphereDomeStrength(0.5f, 300f), 0.0001f);
-        assertEquals(1.7f, RemixSession.atmosphereDomeStrength(-0.3f, 0f), 0.0001f);
-        assertEquals(1.7f, RemixSession.atmosphereDomeStrength(0.3f, 0f), 0.0001f);
+    void skyAmbientRectFollowsUpstreamDayZeroAndNightBoostCurve() {
+        assertEquals(1.0f, RemixSession.ATMOSPHERE_DOME_EXPOSURE, 0.0001f);
+        // Matches upstream SkySettings: DEFAULT_DAY_AMBIENT_BOOST = 0.0f, DEFAULT_NIGHT_AMBIENT_BOOST = 2.5f.
+        assertEquals(2.5f, RemixSession.skyAmbientMultiplier(-0.3f, 300f), 0.0001f);
+        assertEquals(2.5f, RemixSession.skyAmbientMultiplier(-0.15f, 300f), 0.0001f);
+        assertEquals(1.25f, RemixSession.skyAmbientMultiplier(-0.05f, 300f), 0.0001f);
+        assertEquals(0.0f, RemixSession.skyAmbientMultiplier(0.05f, 300f), 0.0001f);
+        assertEquals(0.0f, RemixSession.skyAmbientMultiplier(0.5f, 300f), 0.0001f);
+        // SKY_FILL scales the night ambient boost cleanly, and 0% disables the rect.
+        assertEquals(0.0f, RemixSession.skyAmbientMultiplier(-0.3f, 0f), 0.0001f);
+        assertEquals(5.0f, RemixSession.skyAmbientMultiplier(-0.3f, 600f), 0.0001f);
+    }
+
+    @Test
+    void skyAmbientRectSnapsToGridAndMatchesUpstreamGeometry() {
+        assertEquals(0.0, RemixSession.snapSkyAmbientCoord(100.0), 1e-6);
+        assertEquals(256.0, RemixSession.snapSkyAmbientCoord(200.0), 1e-6);
+        assertEquals(-256.0, RemixSession.snapSkyAmbientCoord(-200.0), 1e-6);
+
+        var info = RemixSession.buildSkyAmbientRect(600.0, -300.0, 512, -256, 1.2f, 2.3f, 3.4f);
+        assertEquals(1.2f, info.radiance.x, 1e-6f);
+        assertEquals(2.3f, info.radiance.y, 1e-6f);
+        assertEquals(3.4f, info.radiance.z, 1e-6f);
+        var rect = info.rectExt;
+        assertEquals(0.0f, rect.position.x, 1e-6f);
+        assertEquals(325.0f, rect.position.y, 1e-6f);
+        assertEquals(0.0f, rect.position.z, 1e-6f);
+        assertEquals(8000.0f, rect.xSize, 1e-6f);
+        assertEquals(8000.0f, rect.ySize, 1e-6f);
+        assertEquals(1.0f, rect.xAxis.x, 1e-6f);
+        assertEquals(1.0f, rect.yAxis.z, 1e-6f);
+        assertEquals(-1.0f, rect.direction.y, 1e-6f);
+        assertEquals(1.0f, rect.volumetricRadianceScale, 1e-6f);
     }
 }

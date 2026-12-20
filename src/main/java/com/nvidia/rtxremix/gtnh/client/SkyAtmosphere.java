@@ -28,6 +28,7 @@ final class SkyAtmosphere implements AutoCloseable {
     static final int BYTES_PER_PIXEL = 8;
     private static final int DOME_BYTES = WIDTH * HEIGHT * BYTES_PER_PIXEL;
     private static final int HORIZON_BYTES = WIDTH * 4 * Float.BYTES;
+    private static final int MEAN_BYTES = 4 * Float.BYTES;
     static final float SUN_RADIUS = (float) Math.toRadians(0.265);
     private static final String SHADER = "/assets/rtxremixgtnh/shaders/sky_atmosphere.comp";
     private static final int[] DRAW_STATE = {GL_DEPTH_TEST, GL_CULL_FACE, GL_ALPHA_TEST};
@@ -88,6 +89,7 @@ final class SkyAtmosphere implements AutoCloseable {
     private final int[][] imageState = new int[images.length][6];
     private final boolean[] drawState = new boolean[DRAW_STATE.length];
     private final float[] horizon = new float[WIDTH * 3];
+    private final float[] upperMean = new float[3];
     private int computeProgram;
     private int backgroundProgram;
     private int vao;
@@ -108,6 +110,7 @@ final class SkyAtmosphere implements AutoCloseable {
     private long readbackFence;
     private ByteBuffer readback;
     private boolean horizonReady;
+    private boolean upperMeanReady;
     private boolean lutReady;
     private SkyCloudDome cloudDome;
     private boolean cloudFailed;
@@ -144,7 +147,7 @@ final class SkyAtmosphere implements AutoCloseable {
             glTextureParameteri(images[3], GL_TEXTURE_WRAP_S, GL_REPEAT);
             images[4] = texture(WIDTH, HEIGHT, GL_RGBA16F);
             packBuffer = glCreateBuffers();
-            readback = MemoryUtil.memAlloc(DOME_BYTES + HORIZON_BYTES);
+            readback = MemoryUtil.memAlloc(DOME_BYTES + HORIZON_BYTES + MEAN_BYTES);
             glNamedBufferData(packBuffer, (long) readback.capacity(), GL_STREAM_READ);
         } catch (IOException | RuntimeException error) {
             close();
@@ -256,6 +259,8 @@ final class SkyAtmosphere implements AutoCloseable {
                 glGetTextureSubImage(images[4], 0, 0, 0, 0, WIDTH, HEIGHT, 1, GL_RGBA, GL_HALF_FLOAT, DOME_BYTES, 0L);
                 glGetTextureSubImage(lightingSource, 0, 0, HEIGHT / 2 - 3, 0, WIDTH, 1, 1, GL_RGBA, GL_FLOAT,
                         HORIZON_BYTES, (long) DOME_BYTES);
+                glGetTextureSubImage(lightingSource, 0, 0, HEIGHT, 0, 1, 1, 1, GL_RGBA, GL_FLOAT,
+                        MEAN_BYTES, (long) (DOME_BYTES + HORIZON_BYTES));
                 readbackFence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
             } finally {
                 glBindBuffer(GL_PIXEL_PACK_BUFFER, oldPackBuffer);
@@ -278,11 +283,25 @@ final class SkyAtmosphere implements AutoCloseable {
                 horizon[x * 3 + channel] = (float) Math.pow(radiance / (0.65f + radiance), 1f / 2.2f);
             }
         }
+        int meanOffset = DOME_BYTES + HORIZON_BYTES;
+        for (int channel = 0; channel < 3; channel++) {
+            float value = readback.getFloat(meanOffset + channel * Float.BYTES);
+            upperMean[channel] = Float.isFinite(value) && value > 0f ? value : 0f;
+        }
         horizonReady = true;
+        upperMeanReady = true;
         return readback.limit(DOME_BYTES);
     }
 
     boolean canDraw() { return environmentTexture != 0; }
+
+    boolean hasUpperMean() { return upperMeanReady; }
+
+    float meanRed() { return upperMean[0]; }
+
+    float meanGreen() { return upperMean[1]; }
+
+    float meanBlue() { return upperMean[2]; }
 
     int lightingTexture() { return lightingTexture; }
 
@@ -297,6 +316,8 @@ final class SkyAtmosphere implements AutoCloseable {
         if (readbackFence != 0) glDeleteSync(readbackFence);
         readbackFence = 0;
         horizonReady = false;
+        upperMeanReady = false;
+        upperMean[0] = upperMean[1] = upperMean[2] = 0f;
         environmentTexture = 0;
         cloudTexture = 0;
         lightingTexture = 0;
