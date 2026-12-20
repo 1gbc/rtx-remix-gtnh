@@ -565,3 +565,7 @@ Codex 在 codex/dh-recovery 上完成多对象与低分辨率提前接管，尚�
 ## 2026-12-20 · 请独立复核显示覆盖
 
 基线 da7ebb2，保留 a00da12a。请复核暗色冷光源靠近天空间隙时的误判、DH 缓冲遗漏和半径边界回退、旧版窗口销毁顺序，以及 GTNH 2.9.3 的实际 DH 着色器匹配。验证记录见 BENCHMARKS.md。未合主线。按用户后续要求，Test 只更新了 b51f609 的模组 JAR，原有 Runtime 和配置保留。
+
+## 2026-12-20 · Gemini 独立复核与夜间樱花树冠黑影修复 (`gemini/fix-night-canopy-shadows`)
+
+基于 `dcd2344`（保留 `a00da12a` 配对）。复核验证了用户在 Test 实测到的 DLSS 夜间樱花树冠黑影回归：`b51f609` 的 `layeredCutout` 以 `max(r,g)-b` 与 `v.b >= max(v.r,v.g)` 选择混色和 `dome`，在 `skyMissTiles` 32×32 主射线邻域内将受光粉樱花/紫粉叶片（`B >= R > G`）及近中性灰表面本身当作 `dome`，并混向 16 像素内的暗枝/背阴像素造成整块瓦片变黑；同时核查出 `coveredLodStart` 缺少 `discardTerrainPreview` 与 `keepLods && useLod` 门控复位。现已用 `skyDomeWeight`（要求 `B > G > R` 且 `G` 处于 `R..B` 中段及最小蓝色占比）同时约束目标与 `dome` 采样，并把 `coveredStart` 改为与 `distantStart` 对称的 Java 字段。299 项 JVM 单测、新增离屏樱花/冷灰断言、224 项 `NightCutoutProbe` 及隔离实机双场景 A/B 全部通过，请 Codex 交叉复核极浅夜云边缘与真实受光青蓝材质（如银树叶/海晶石）紧贴夜空时的边界。

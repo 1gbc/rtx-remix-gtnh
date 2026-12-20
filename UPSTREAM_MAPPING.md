@@ -826,3 +826,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy**　B 类保留上游显示网格颜色。E 类由 TerrainComposite.displayEdge、layeredCutout、drawSkyMissTiles 和 DistantScene.draw 提供 GTNH 的稳定覆盖。原生呈现退出时先释放 GL 资源，再经 MinecraftMixin 于 Display.destroy 后在主线程关闭 Runtime。普通故障清理与离屏生命周期不变。
 - **Required Differences**　照明穹顶、可见星空和 DH 深度分别来自不同阶段。小图只判断附近是否有真实天空射线，颜色参照来自同帧显示网格。没有完整提交证据时保留 DH 深度匹配。上游能直接提供可见天空和统一覆盖时移除这些判断。若配对 Runtime 能在窗口销毁前稳定卸载，再移除分段退出。测试只证明退出顺序有效，未确认 DLL 内部崩溃的具体原因。
 - **Tests**　参见 BENCHMARKS.md 本节、DistantSceneTest、GraphicsSettingsTest、RenderOwnershipProbe 和 NightCutoutProbe。待另一方审查，未合主线。
+
+### 2026-12-20 · 夜间樱花与紫粉/冷灰树冠黑影修复
+
+- **Upstream Reference**　沿用上一节 NVIDIA `rtx-remix-minecraft` `bf4d8711020e01953bed13fa0eb13122ae79190e`、发行配对 `v0.1.1`（`7d2ba9f18415a6b518b9824a3b8faa79da0d96ac` / `a00da12a`），以及 Biomes O' Plenty `2.1.0.2308`（`BlockBOPLeaves` `pinkcherry` / `jacaranda`）。
+- **Reference Files**　`TerrainComposite.java#layeredCutout,coveredLod,discardTerrainPreview`、`SkyAtmosphere.java`、`tools/fixtures/RenderOwnershipProbe.java`。
+- **Porting Strategy**　E 类宿主夜空合成收敛。`b51f609` 的 `layeredCutout` 以 `max(r,g)-b` 与 `v.b >= max(v.r,v.g)` 识别照明穹顶，会把 `B >= R > G` 的粉樱花/蓝花楹受光叶片及近中性月光灰表面误判为穹顶混色并压向局部暗枝像素；现改为 `skyDomeWeight` 按大气瑞利与夜云色序（`B > G > R` 且 `G` 位于 `R` 与 `B` 中段、要求最小蓝色超量与占比）同时约束目标像素与 `dome` 参考采样，保留跨层双层橡树叶隙搜索；同时将 `coveredLodStart` 改为 Java 字段并在 `discardTerrainPreview` 与 `draw` 中随 `keepLods && useLod` 同步复位。
+- **Required Differences**　上游整帧输出无宿主星空与照明穹顶曝光分离；在统一可见夜空与主射线穹顶前，仅对符合大气青蓝光谱锥的叶隙混色做修正。若受光材质本身严格落在大气青蓝光谱锥内且紧邻天空与暗缝，仍有极低概率局部变暗。
+- **Tests**　299 项 JVM 单测、RTX 5070 `RenderOwnershipProbe`（新增粉樱花、紫粉与中性冷灰树冠保护断言）、`NightCutoutProbe` 224 项，以及隔离实机樱花/蓝花楹 + 双层橡树树冠 A/B 对照通过。

@@ -2309,6 +2309,30 @@ final class RenderOwnershipProbe {
                 require(readColor(3, 4) == 0x996633 && (readColor(5, 4) >> 8) == 0x3366
                         && readColor(2, 4) == 0xffffff, "retain torchlit surfaces, leaves and white emitters");
             }
+            // Lit cherry/lavender foliage (B >= R > G), moonlit grey stone, and lit cyan surfaces
+            // must not be crushed to black shadows when adjacent to dark twigs or deeper unlit layers.
+            glClearTexImage(depth, 0, GL_DEPTH_COMPONENT, GL_FLOAT, stack.floats(OPAQUE));
+            glClearTexImage(color, 0, GL_RGBA, GL_FLOAT, stack.floats(0f, 0f, 0f, 1f));
+            glClearTexSubImage(color, 0, 6, 6, 0, 1, 1, 1, GL_RGBA, GL_FLOAT, stack.floats(0.30f, 0.50f, 0.70f, 1f));
+            glClearTexSubImage(color, 0, 4, 4, 0, 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE,
+                    stack.bytes((byte)121, (byte)110, (byte)126, (byte)255));
+            glClearTexSubImage(color, 0, 3, 4, 0, 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE,
+                    stack.bytes((byte)90, (byte)82, (byte)97, (byte)255));
+            glClearTexSubImage(color, 0, 5, 4, 0, 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE,
+                    stack.bytes((byte)100, (byte)102, (byte)108, (byte)255));
+            glClearTexImage(host, 0, GL_RGBA, GL_FLOAT, stack.floats(1f, 1f, 1f, 1f));
+            glClearTexImage(rays, 0, GL_RED, GL_FLOAT, stack.floats(OPAQUE));
+            glClearTexSubImage(rays, 0, 2, 2, 0, 1, 1, 1, GL_RED, GL_FLOAT, stack.floats(1f));
+            composite.captureTerrainPreview(target, true);
+            composite.markNightSky(target);
+            require(composite.drawTerrain(target, color, rays, 0.05f, 256f, false,
+                    0, 0, null, false, true, null, false), "cherry and grey night canopy");
+            require(readColor(4, 4) == 0x796e7e, "retain lit cherry/lavender leaves next to sky and dark twigs: "
+                    + Integer.toHexString(readColor(4, 4)));
+            require(readColor(3, 4) == 0x5a5261, "retain darker lavender leaves: "
+                    + Integer.toHexString(readColor(3, 4)));
+            require(readColor(5, 4) == 0x64666c, "retain moonlit neutral-cool grey surface: "
+                    + Integer.toHexString(readColor(5, 4)));
         } finally {
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             glDeleteFramebuffers(framebuffer);

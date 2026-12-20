@@ -11,7 +11,7 @@ import static org.lwjgl.opengl.GL45C.*;
 
 @Lwjgl3Aware
 final class TerrainComposite implements AutoCloseable {
-    private static final String FRAGMENT = """
+    private static final String FRAGMENT = String.join("", """
             #version 330 core
             #extension GL_ARB_texture_gather : require
             uniform sampler2D remixColor;
@@ -226,7 +226,7 @@ final class TerrainComposite implements AutoCloseable {
             // owns coverage outside the clipped inner rim. The current primary
             // ray can belong to a completely different foreground cutout.
             bool coveredLod(float z) {
-                if (!reconstructedTerrain || coveredLodStart <= 0.0 || z <= 0.0 || z >= remixFarPlane) return false;
+                if (!reconstructedTerrain || distantRtxStart <= 0.0 || coveredLodStart <= 0.0 || z <= 0.0 || z >= remixFarPlane) return false;
                 vec2 plane = (uv * 2.0 - 1.0) * projectionSpread;
                 vec2 ray = worldForward.xz + worldRight.xz * plane.x + worldUp.xz * plane.y;
                 return length(z * ray - rimCenter) >= coveredLodStart;
@@ -850,14 +850,26 @@ final class TerrainComposite implements AutoCloseable {
                 vec4 d = textureGatherOffset(skyMissTiles, at, ivec2( 1, 1));
                 return any(greaterThan(max(max(a,b),max(c,d)), vec4(0.5)));
             }
+            // Atmospheric night dome and cloud light follow Rayleigh/Mie cyan-blue ordering (B > G > R,
+            // with G near the midpoint between R and B). Reject pink/lavender/magenta foliage (G <= R),
+            // neutral grey/stone, green leaves, warm torchlight, and saturated pure blue.
+            float skyDomeWeight(vec3 c) {
+                float peak = max(max(c.r, c.g), c.b);
+                float cool = c.b - c.r;
+                if (cool <= 0.0 || c.b <= c.g) return 0.0;
+                float blueRatio = cool / max(c.b, 0.001);
+                float greenPos = (c.g - c.r) / cool;
+                return smoothstep(0.058, 0.12, peak)
+                        * (1.0 - smoothstep(0.68, 0.90, peak))
+                        * smoothstep(0.025, 0.060, cool)
+                        * smoothstep(0.075, 0.14, blueRatio)
+                        * smoothstep(0.12, 0.28, greenPos)
+                        * (1.0 - smoothstep(0.75, 0.92, greenPos));
+            }
             // A second layer of leaves may fill every raster hole. Estimate both
             // ends of the mixture on the stable display grid, even for DLAA.
             vec3 layeredCutout(ivec2 pixel, ivec2 ray, ivec2 size, vec3 rgb) {
-                // The lighting dome is cool. Preserve warm torchlight, bright
-                // emitters and dark leaf detail, including at clustered gaps.
-                float peak = max(max(rgb.r,rgb.g),rgb.b);
-                float strength = smoothstep(0.058,0.12,peak) * (1.0 - smoothstep(0.68,0.90,peak))
-                        * (1.0 - smoothstep(0.015,0.055,max(rgb.r,rgb.g)-rgb.b));
+                float strength = skyDomeWeight(rgb);
                 if (strength <= 0.0 || !nearbyMiss(ray,size)) return rgb;
                 vec3 dome = vec3(0), dark = rgb;
                 const vec3 luma = vec3(0.2126,0.7152,0.0722);
@@ -869,7 +881,7 @@ final class TerrainComposite implements AutoCloseable {
                     if (any(lessThan(tap,ivec2(0))) || any(greaterThanEqual(tap,size))) continue;
                     vec4 v = texelFetch(remixColor,tap,0);
                     if (checkRemixAlpha && v.a != 1.0) continue;
-                    if (k <= 4 && v.b >= max(v.r,v.g) && v.b < 0.9 && dot(v.rgb,luma) > dot(dome,luma)) dome = v.rgb;
+                    if (k <= 4 && skyDomeWeight(v.rgb) > 0.20 && v.b < 0.9 && dot(v.rgb,luma) > dot(dome,luma)) dome = v.rgb;
                     if (surface(texelFetch(terrainDepth,pixel + offset,0).r)
                             && dot(v.rgb,v.rgb) < dot(dark,dark)) dark = v.rgb;
                 }
@@ -936,6 +948,7 @@ final class TerrainComposite implements AutoCloseable {
                 if (hasTerrainPreview) lit = fadeTerrain(lit,z,pixel,terrainPreviewColor);
                 return true;
             }
+            """, """
             void main() {
                 vec2 tracedUv = vec2(uv.x, 1.0 - uv.y);
                 // The coverage table is unused in whole-frame mode, so its texture unit holds the proof.
@@ -1257,7 +1270,7 @@ final class TerrainComposite implements AutoCloseable {
                 vec3 lit = applyAerialPerspective(result, distance);
                 color = vec4(exclusive ? lit : mix(texture(rasterColor, uv).rgb, lit, confidence), 1.0);
             }
-            """;
+            """);
 
     private static final int[] CAPABILITIES = {
             GL_DEPTH_TEST, GL_BLEND, GL_CULL_FACE, GL_SCISSOR_TEST, GL_STENCIL_TEST,
@@ -1301,7 +1314,7 @@ final class TerrainComposite implements AutoCloseable {
     void reconstruction(boolean enabled) { reconstruction = enabled; }
     private final int distantFadeRange, distantRtxStart, lodProjection;
     private final int rimCoverage, rimCenter, coveredLodStart;
-    private float distantStart, lod22, lod23, remixFar;
+    private float distantStart, coveredStart, lod22, lod23, remixFar;
     private int lodDepth, lodColor;
     private float lodRadius;
     private final int lodRadiusUniform, lodSun;
@@ -1758,7 +1771,7 @@ final class TerrainComposite implements AutoCloseable {
 
     void distantRtx(float start, float centerX, float centerZ, long land, long water, boolean complete) {
         distantStart = start;
-        glProgramUniform1f(program, coveredLodStart, complete ? start + DistantScene.CIRCLE_CLIP_STEP : 0f);
+        coveredStart = complete ? start + DistantScene.CIRCLE_CLIP_STEP : 0f;
         glProgramUniform2f(program, rimCenter, centerX, centerZ);
         glProgramUniform4ui(program, rimCoverage, (int)land, (int)(land >>> 32), (int)water, (int)(water >>> 32));
     }
@@ -1771,6 +1784,7 @@ final class TerrainComposite implements AutoCloseable {
         lodColor = 0;
         lodDepth = 0;
         distantStart = 0;
+        coveredStart = 0f;
         remixFar = 0f;
         distantTerrain = null;
         fadeStart = fadeEnd = 0f;
@@ -2072,6 +2086,7 @@ final class TerrainComposite implements AutoCloseable {
             // Pass 0 runs before DH's own fade. Only later composites need to restore its transition.
             boolean fade = keepLods && ownedTerrain && terrainPreview != TerrainPreview.DEPTH_ONLY;
             glProgramUniform1f(program, distantRtxStart, keepLods && useLod ? distantStart : 0f);
+            glProgramUniform1f(program, coveredLodStart, keepLods && useLod ? coveredStart : 0f);
             glProgramUniform1f(program, lodRadiusUniform, keepLods && useLod && layers ? lodRadius : 0f);
             glProgramUniform1i(program, hasDistantWater, wetLod && keepLods ? 1 : 0);
             if (wetLod) glBindTextureUnit(LOD_WATER_UNIT, distantWaterTexture);
