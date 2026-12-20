@@ -1,5 +1,7 @@
 # 渲染架构与上游版本
 
+本分支已将底层 Runtime 对齐至 NVIDIA `2555bbc3`（C API `0.19.0`），并按上游 1.21.1（`bf4d8711`）完整统一天空、光照与场景配置层：`UpstreamSkyLights` 发布独立的 `SUN`/`MOON` 双平行光与 1:1 太阳/大气散射光比（`30.0` 日光、`0.06` 月光）；`SkyCelestials` 与 `OvercastDome` 通过 `InstanceCategoryBit.SKY` 与 `LightInfoDomeEXT.setOpacity` 在 RTX 场景中直接提交 3D 太阳、8 相月亮、1,500 颗星空与雨天 HDR 阴天穹顶；`TerrainComposite` 在主世界开阔天空直接输出原生 RTX 天空（保留 DH 远景、水体/玻璃、实体、手部与自定义维度兼容）；`UpstreamProfileDriver` 通过 C API `0.19.0` 原生配置层驱动 `dawn/day/dusk/night`、`rain/thunder`、`settling`、`cave` 与群系参数。详见[上游对照](UPSTREAM_MAPPING.md#上游-1211-全量天空光照时段配置层与-2555bbc3-对齐2026-12-20)。
+
 大气天空照明遵循 NVIDIA 上游 `SkyRenderer` 分离设计：`SkyAtmosphere` 与 `RemixDomeLight` 始终以自然 `1.0` 曝光上传环境穹顶，不再把额外补光乘进穹顶贴图导致 DLSS 重建在方块与天空边缘产生白边；上半球大气均值由现有异步 PBO 同步读回，并在黄昏/夜间驱动高空朝下矩形环境光 `SKY_AMBIENT`（`Y = 325.0`、`8000×8000`、按 `256` 格原点对齐，昼间倍率为 `0.0` 以保持水面与玻璃自然反射，夜间默认 `2.5×` 并受 `SKY_FILL` 缩放，无天空维度立即移除）。详见[上游对照](UPSTREAM_MAPPING.md#上游-10-天空穹顶与高空矩形环境光2026-12-20)。
 
 夜空与照明穹顶有不同曝光。降分辨率追踪的地形在最终合成前可能已混入穹顶颜色。TerrainComposite.resolveCutout 在夜间直出和混合地形路径共用相同的深度、颜色判断。它不新增几何提交、深度写入、帧缓冲复制或 CPU 回读。详见[上游对照](UPSTREAM_MAPPING.md#夜间镂空边缘与-gtnh-293)。

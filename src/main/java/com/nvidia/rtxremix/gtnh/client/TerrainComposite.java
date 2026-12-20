@@ -71,6 +71,7 @@ final class TerrainComposite implements AutoCloseable {
             uniform bool nightCutouts;
             uniform bool reconstructedTerrain;
             uniform bool upstreamColor;
+            uniform bool nativeRtxSky;
             uniform vec2 distantFadeRange;
             uniform float distantRtxStart;
             uniform float coveredLodStart;
@@ -265,7 +266,7 @@ final class TerrainComposite implements AutoCloseable {
                 vec3 sky = texture(aerialSky, vec2(azimuth, 0.5 * (height - 1.0) / height)).rgb;
                 float extinction = 1.0 - exp(-aerialDensity * path * smoothstep(0.0, 48.0, path));
                 vec3 radiance = pow(max(surfaceColor, vec3(0.0)), vec3(2.2));
-                vec3 scattered = mix(radiance, sky / (0.65 + sky), extinction);
+                vec3 scattered = mix(radiance, sky / (1.083 + sky), extinction);
                 return pow(max(scattered, vec3(0.0)), vec3(1.0 / 2.2));
             }
             bool surface(float depth) {
@@ -1006,15 +1007,21 @@ final class TerrainComposite implements AutoCloseable {
                         }
                     }
                     vec3 edgeColor;
-                    if (!earlyPass0 && displayEdge(pixel,hostDepth,rayDepth,true,edgeColor)) {
+                    if (!earlyPass0 && !nativeRtxSky && displayEdge(pixel,hostDepth,rayDepth,true,edgeColor)) {
                         color = vec4(edgeColor,1.0);
                         gl_FragDepth = hostDepth;
                         return;
                     }
-                    // A sky miss carries the lighting dome, not the visible sky drawn before terrain.
+                    // A sky miss carries the lighting dome, not the visible sky drawn before terrain,
+                    // unless upstream native RTX sky output is active.
                     if (earlyPass0) {
                         if (preserveBackground && rayDepth >= 1.0) discard;
                     } else if (!surface(hostDepth)) {
+                        if (nativeRtxSky) {
+                            color = vec4(rgb, 1.0);
+                            gl_FragDepth = 1.0;
+                            return;
+                        }
                         if (!surface(rayDepth) || (!nativeDepth && skyEdgeBleed(pixel, tracedUv, rayDepth))) {
                             if (preserveBackground || !nativeDepth) discard;
                         }
@@ -1136,6 +1143,13 @@ final class TerrainComposite implements AutoCloseable {
                         color = vec4(readRemixColor(tracedUv), 1.0);
                         return;
                     }
+                }
+                // Native RTX sky output: after hand, water/glass, entities/overlays, and DH checks
+                // have all passed, open sky pixels directly display RTX Remix's own sky, clouds,
+                // 3D celestial bodies, and rain overcast dome with matching ACES exposure.
+                if (nativeRtxSky && coveredTerrain && !surface(rasterDepth)) {
+                    color = vec4(readRemixColor(tracedUv), 1.0);
+                    return;
                 }
                 vec3 edgeColor;
                 if (reconstructedTerrain && !legacyDepthCut && !matchesOwnedShape && (!hasTerrainPreview || coveredTerrain)
@@ -1306,7 +1320,7 @@ final class TerrainComposite implements AutoCloseable {
     private final int legacyDepthCut;
     private final int seedRemixDepth;
     private final int checkRemixAlpha;
-    private final int directProofGroups, upstreamColor;
+    private final int directProofGroups, upstreamColor, nativeRtxSky;
     private final int earlyPass0, hostTerrainColor;
     private final int preserveBackground, nightCutouts, reconstructedTerrain;
     private boolean reconstruction;
@@ -1385,6 +1399,7 @@ final class TerrainComposite implements AutoCloseable {
     private int coverageQuery;
     private boolean coveragePending;
     private boolean matchedTerrain;
+    private boolean rtxSkyActive;
     private int sampleCountdown;
     private boolean loggedDepth;
     private int waterQuery;
@@ -1429,6 +1444,7 @@ final class TerrainComposite implements AutoCloseable {
         checkRemixAlpha = glGetUniformLocation(program, "checkRemixAlpha");
         directProofGroups = glGetUniformLocation(program, "directProofGroups");
         upstreamColor = glGetUniformLocation(program, "upstreamColor");
+        nativeRtxSky = glGetUniformLocation(program, "nativeRtxSky");
         earlyPass0 = glGetUniformLocation(program, "earlyPass0");
         hostTerrainColor = glGetUniformLocation(program, "hostTerrainColor");
         glProgramUniform1i(program, glGetUniformLocation(program, "lodDepth"), LOD_UNIT);
@@ -1726,6 +1742,8 @@ final class TerrainComposite implements AutoCloseable {
         terrainPreview = preview;
         partialTerrainReady = false;
     }
+
+    void setNativeRtxSky(boolean enabled) { rtxSkyActive = enabled; }
 
     void markNightSky(CompositeDepthFrame.Target target) {
         int color = target == null ? 0 : rasterColorAttachment(target);
@@ -2081,8 +2099,11 @@ final class TerrainComposite implements AutoCloseable {
             glProgramUniform1i(program, earlyPass0, early ? 1 : 0);
             glProgramUniform1i(program, hostTerrainColor, ownedTerrain && terrainPreview != TerrainPreview.DEPTH_ONLY ? 1 : 0);
             glProgramUniform1i(program, reconstructedTerrain, reconstruct ? 1 : 0);
-            glProgramUniform1i(program, nightCutouts, keepSky && !water ? 1 : 0);
-            glProgramUniform1i(program, preserveBackground, keepSky || keepLods ? 1 : 0);
+            boolean rtxSky = rtxSkyActive && !water && !special && !early;
+            boolean effectiveKeepSky = keepSky && !rtxSky;
+            glProgramUniform1i(program, nightCutouts, effectiveKeepSky && !water ? 1 : 0);
+            glProgramUniform1i(program, preserveBackground, effectiveKeepSky || keepLods ? 1 : 0);
+            glProgramUniform1i(program, nativeRtxSky, rtxSky ? 1 : 0);
             // Pass 0 runs before DH's own fade. Only later composites need to restore its transition.
             boolean fade = keepLods && ownedTerrain && terrainPreview != TerrainPreview.DEPTH_ONLY;
             glProgramUniform1f(program, distantRtxStart, keepLods && useLod ? distantStart : 0f);
@@ -2120,7 +2141,7 @@ final class TerrainComposite implements AutoCloseable {
             for (int bits = usedUnits; bits != 0; bits &= bits - 1) glBindSampler(Integer.numberOfTrailingZeros(bits), 0);
             glBindTextureUnit(0, color);
             glBindTextureUnit(1, depth);
-            if (reconstruct && keepSky) {
+            if (reconstruct && effectiveKeepSky) {
                 drawSkyMissTiles(depth);
                 glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
                 glViewport(0, 0, width, height);

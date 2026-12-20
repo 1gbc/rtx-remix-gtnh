@@ -353,7 +353,9 @@ void main() {
         reduceAndComposeSky();
     } else if (Pass == 3) {
         // The host rebinds sampler zero to the completed atmosphere or cloud image for this pass.
+        // Always write alpha = 1.0 so C API 0.19.0 dome alpha blending never darkens opaque clouds
+        // (cloud_sky.comp stores sky transmittance 1 - cloud.a in the alpha channel).
         vec4 sky = texelFetch(TransmittanceLut, pixel, 0);
-        imageStore(LightingDomeImage, pixel, vec4(min(sky.rgb * DomeGain, vec3(65504.0)), sky.a));
+        imageStore(LightingDomeImage, pixel, vec4(min(sky.rgb * DomeGain, vec3(65504.0)), 1.0));
     }
 }

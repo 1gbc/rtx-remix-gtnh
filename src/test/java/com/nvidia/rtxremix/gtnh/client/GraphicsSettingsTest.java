@@ -29,7 +29,7 @@ final class GraphicsSettingsTest {
     @Test
     void roundTripsDegreesAndPercentagesOnTheSliders() {
         var angle = Option.SUN_SOFTNESS.range();
-        assertEquals(135, angle.ticks(Option.SUN_SOFTNESS.defaultValue));
+        assertEquals(53, angle.ticks(Option.SUN_SOFTNESS.defaultValue));
         assertEquals("1.35", angle.value(135));
         assertEquals("1.35°", angle.display(135));
         var saturation = Option.SATURATION.range();

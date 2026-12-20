@@ -78,7 +78,7 @@ final class SkyAtmosphere implements AutoCloseable {
                     radiance += night * (vec3(0.001, 0.002, 0.004) + star * vec3(0.46, 0.52, 0.64)
                             + moon * (0.008 + 0.8 * lit) * vec3(0.72, 0.80, 0.94)) * dome.a;
                 }
-                vec3 mapped = radiance / (0.65 + radiance);
+                vec3 mapped = radiance / (1.083 + radiance);
                 vec3 srgb = pow(mapped, vec3(1.0 / 2.2));
                 // The lower hemisphere also contains atmospheric horizon radiance.
                 // Keep the empty pixels between distant leaves in the same atmosphere.
@@ -130,7 +130,8 @@ final class SkyAtmosphere implements AutoCloseable {
             moonDirectionAndRadius = glGetUniformLocation(computeProgram, "MoonDirectionAndRadius");
             sunRadianceAndAtmosphereScale = glGetUniformLocation(computeProgram, "SunRadianceAndAtmosphereScale");
             moonRadianceValue = glGetUniformLocation(computeProgram, "MoonRadianceValue");
-            glProgramUniform4f(computeProgram, glGetUniformLocation(computeProgram, "AtmosphereParameters"), 0.76f, 0, 0, 0);
+            glProgramUniform4f(computeProgram, glGetUniformLocation(computeProgram, "AtmosphereParameters"),
+                    UpstreamSkyLights.DEFAULT_MIE_SCATTERING_ANISOTROPY, 0, 0, 0);
             backgroundProgram = GlProgram.fullscreen(BACKGROUND);
             forward = glGetUniformLocation(backgroundProgram, "forward");
             right = glGetUniformLocation(backgroundProgram, "right");
@@ -161,7 +162,7 @@ final class SkyAtmosphere implements AutoCloseable {
         glProgramUniform4f(computeProgram, sunDirectionAndRadius, -sunX, sunY, sunZ, SUN_RADIUS);
         glProgramUniform4f(computeProgram, moonDirectionAndRadius, sunX, -sunY, -sunZ, SUN_RADIUS);
         glProgramUniform4f(computeProgram, sunRadianceAndAtmosphereScale, sunlight, sunlight, sunlight, 1f);
-        glProgramUniform4f(computeProgram, moonRadianceValue, 0.65f * moonlight, 0.8f * moonlight, moonlight, 0);
+        glProgramUniform4f(computeProgram, moonRadianceValue, 0.85f * moonlight, 0.90f * moonlight, moonlight, 0);
         int oldProgram = glGetInteger(GL_CURRENT_PROGRAM);
         int activeTexture = glGetInteger(GL_ACTIVE_TEXTURE);
         glActiveTexture(GL_TEXTURE0);
@@ -280,7 +281,7 @@ final class SkyAtmosphere implements AutoCloseable {
         for (int x = 0; x < WIDTH; x++) {
             for (int channel = 0; channel < 3; channel++) {
                 float radiance = readback.getFloat(DOME_BYTES + (x * 4 + channel) * Float.BYTES);
-                horizon[x * 3 + channel] = (float) Math.pow(radiance / (0.65f + radiance), 1f / 2.2f);
+                horizon[x * 3 + channel] = (float) Math.pow(radiance / (1.083f + radiance), 1f / 2.2f);
             }
         }
         int meanOffset = DOME_BYTES + HORIZON_BYTES;
