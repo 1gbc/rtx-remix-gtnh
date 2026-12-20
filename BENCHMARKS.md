@@ -1,5 +1,15 @@
 # RTX 5070 基准与对照
 
+## 2026-12-20 夜间水面纯黑、月亮巨型蓝晕与清晨暗云修复
+
+RTX 5070（驱动 621.24）、GTNH 2.9.0 隔离实例、Runtime `2555bbc3`（C API `0.19.0`）、1280×720 自定义预设（DH 开启）。干净发布包：`rtxremixgtnh-0.1.0-alpha.1-20261220-7.jar`（`1,136,948` bytes，零 QA 类，SHA-256 `6AB7A92DAFD4EAE668013B2C89769CE7892FE9E99DF72272EB11CEFBB1C9804E`）。
+
+- **离线与离屏**：`320/320` JVM 单测通过（新增 `atmosphereScatteringScale` 昼 `16×`/夜 `70×` 与 `displayToneScale` 单测）；`RenderOwnershipProbe` 全项 PASS（新增 `verifyDarkNightWaterAlphaDelta` 午夜暗水 `RGB=(0,0,0)` 且 Alpha 变化 `255→180` 保留 RTX 反射断言）；`NightCutoutProbe` `224/224` PASS。
+- **8 场景隔离实机对照（`skywater_v2`，默认 `-2.5 EV / DLSS Quality+RR` 与用户配置 `-6 EV / shadows=2.05 / DLSS Perf+RR` 双测）**：
+  - **夜间俯视湖面（`02_night_water_def`、`03_night_water_ev6`）**：近处湖面采样点 `water15x45` 从修复前纯黑 `(0,0,0)` 恢复为 `(44,86,104)`（默认 EV）与 `(60,110,131)`（`-6 EV`），全图纯黑占比从 `8.3% / 6.8%` 降至 `1.98% / 0.46%`（仅树荫阴影）；近处湖面恢复星空云层镜面反射与浅水沙底折射，与远景 DH 水面无缝衔接。
+  - **夜间月亮近景（`00_moon_def_dlssQ`、`01_moon_ev6_dlssP`）**：补齐夜晚 `70×` 大气散射倍率并改用 `TextureFormat.RGBA8_SRGB` 后，无论默认 `-2.5 EV` 还是 `-6 EV` 均彻底消除原版 `moon_phases.png` 外围巨型像素蓝色方块光晕，异常红像素为 `0`，纯黑占比 `0.00%`。
+  - **清晨与正午云层/天空及雨天 DH（`04_morning_clouds_1000`、`05_morning_clouds_2500`、`06_noon_lake`、`07_rain_dh`）**：补齐昼间 `16×` 大气散射与云层日光倍率及 `cloud_sky.comp` 日月云遮挡透射后，清晨云层从阴暗灰云恢复为明亮雪白体积云配晴朗蓝天（中心云 `RGB=(232,230,227)` / `(239,239,239)`），正午水面/DH 远山大气透视自然，雨天 DH 远山无条纹。
+
 ## 2026-12-20 复核修复（月旁红蓝三角、雨天崩溃、DH 远山雨滴条纹与 DH 夜空一致性）
 
 RTX 5070（驱动 621.24）、GTNH 2.9.0 隔离实例、Runtime `2555bbc3`（C API `0.19.0`）、1280×720 自定义预设（`rtx.graphicsPreset = 4`）。干净发布包：`rtxremixgtnh-0.1.0-alpha.1-20261220-6.jar`（`1,135,886` bytes，零 QA 类，SHA-256 `28649A6E054285B0CBD18F10D2612445E944311E68987090303F44F60874D6CE`）。

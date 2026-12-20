@@ -1,5 +1,13 @@
 # Gemini → Codex 专项开发交接文档 (`GEMINI_HANDOFF.md`)
 
+## 2026-12-20 · 夜间水面纯黑、月亮蓝晕与清晨暗云修复（`gemini/upstream-sky-full-parity`）
+
+- **用户实机反馈三项视觉问题的根因与修复**：
+  1. **近处夜间水面纯黑不反光（`TerrainComposite.java`、`RenderOwnershipProbe.java`）**：GPU 读回证实 RTX 自身夜间水面正常反光（`remixWater=(33,78,95,255)`），但午夜宿主半透明 Pass 中海底 `beforeWaterColor=(0,0,0,255)`、水面 `afterWaterColor=(0,0,0,180)`（`.rgb` 均为 `(0,0,0)`，仅 Alpha 改变）；`a47b9e9` 将 `visiblePhysicalSurface` 的 `sameColor` 改为只比 `.rgb` 导致暗水被整片 `discard` 露出纯黑宿主底色。已恢复 `beforeWaterColor` 与 `afterWaterColor`（仅包裹宿主 Pass 1 半透明绘制）的完整 RGBA 对比，保留其余检查点的 `.rgb` 对比以兼容 DH，并新增 `verifyDarkNightWaterAlphaDelta` 离屏回归断言。
+  2. **清晨/正午天空与云层阴暗像乌云（`UpstreamSkyLights.java`、`SkyAtmosphere.java`、`SkyCloudDome.java`、`TerrainComposite.java`、`RemixSession.java`）**：移植上游 `AtmosphericSkyGenerator.atmosphereScatteringScale(sunHeight)`（昼间 `16×`、夜间 `70×` 平滑过渡）至 `sky_atmosphere.comp` 的 `AtmosphereScale` 及 `SkyCloudDome` 的日光/月光辐照度（同时统一云层月光色温为上游 `(0.85, 0.90, 1.0)`），读回 `cloud_sky.comp` `(2, SKY_HEIGHT)` 的日月云遮挡透射率并传给 `SkyCelestials`，同步为 `TerrainComposite.applyAerialPerspective` 与回退天空/地平线雾增加 `displayToneScale` 保持 DH 远景大气透视一致。
+  3. **月亮巨型像素蓝方块光晕（`SkyCelestials.java` + 上述夜间 `70×` 散射）**：此前夜间穹顶暗 `70×` 且 `SkyCelestials.loadTexture` 以线性 `TextureFormat.RGBA8_UNORM` 上传 `moon_phases.png`（原版 `32×32` 区块外圈自带暗蓝渐变光晕），在 `-6 EV` 下被剧烈放大成巨大蓝方块。切换为 `TextureFormat.RGBA8_SRGB` 并配合 `70×` 夜间散射后，默认 `-2.5 EV` 与 `-6 EV` 下均恢复干净自然月亮。
+- **验证与发布包**：`320/320` JVM 单测、`RenderOwnershipProbe`（含午夜暗水 RGBA 断言）、`NightCutoutProbe`（`224/224`），以及 8 场景隔离 RTX 5070 实机（`skywater_v2`，含默认 `-2.5 EV` 与用户 `-6 EV` 双测）全项通过。干净发布包：`rtxremixgtnh-0.1.0-alpha.1-20261220-7.jar`（`1,136,948` bytes，零 QA 类，SHA-256 `6AB7A92DAFD4EAE668013B2C89769CE7892FE9E99DF72272EB11CEFBB1C9804E`）。
+
 ## 2026-12-20 · 天体顶点、雨天阴云归属、DH 远山雨滴条纹与 DH 夜空修复（`gemini/upstream-sky-full-parity`）
 
 - **承接 Codex 独立复核并补齐后续发现的两项 DH 实机问题**：

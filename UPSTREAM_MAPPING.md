@@ -1,5 +1,13 @@
 # 上游源码映射与差异审计
 
+## 2026-12-20 上游大气散射倍率、sRGB 天体纹理与午夜水面合成修复
+
+- **Upstream Reference** NVIDIA `rtx-remix-minecraft` `main` `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime `2555bbc3` / C API `0.19.0`）与 CE `CloudSkyCompositor.java`、`SkyRenderer.java`、`AtmosphericSkyGenerator.java`。
+- **Reference Files** 上游 `AtmosphericSkyGenerator.java#atmosphereScatteringScale`（昼 `16×`、夜 `70×`）、`SkyRenderer.java#compositeClouds,renderCelestialMeshes`（云层日光/月光同步乘散射倍率与 `sunDiscTransmittance/moonDiscTransmittance`）；本地 `UpstreamSkyLights.java`、`SkyAtmosphere.java`、`SkyCloudDome.java`、`SkyCelestials.java`、`TerrainComposite.java`、`RemixSession.java`、`UpstreamSkyParityTest.java`、`RenderOwnershipProbe.java`。
+- **Porting Strategy** A 类直接移植上游 `atmosphereScatteringScale(sunHeight)` 到大气与体积云光照并读回 `cloud_sky.comp` `(2, SKY_HEIGHT)` 的日月云遮挡透射；B 类适配 GTNH 原生合成：`SkyCelestials.loadTexture` 改用 `TextureFormat.RGBA8_SRGB` 正确解码原版 PNG 暗蓝月晕，`TerrainComposite.applyAerialPerspective` 与回退地平线按 `displayToneScale` 适配 `16×` 昼间大气 HDR 范围，`visiblePhysicalSurface` 仅在宿主半透明绘制括号内（`beforeWaterColor` vs `afterWaterColor`）保留完整 RGBA 对比以防午夜全黑 RGB 水面被误拒。
+- **Required Differences** GTNH 无上游全场景替换路径，仍需通过 `visiblePhysicalSurface` 校验宿主 Pass 1 水面覆盖，同时在外部检查点保持 `.rgb` 对比以兼容 DH Pass 1 清零天空 alpha。
+- **Tests** `320/320` JVM 单测、`RenderOwnershipProbe`（含 `verifyDarkNightWaterAlphaDelta`）、`NightCutoutProbe`（224/224）及 8 场景隔离 RTX 5070 实机（`skywater_v2`）全通过，详见 [实机基准](BENCHMARKS.md#2026-12-20-夜间水面纯黑月亮巨型蓝晕与清晨暗云修复)。
+
 ## 2026-12-20 天体顶点、阴云归属与 DH 雨雪/夜空修复
 
 - **Upstream Reference** 基线 `2a755b0156f77176928e1b44b12b6243c8b37a57`，对照 NVIDIA `rtx-remix-minecraft` `main` `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime `minecraft-rtx2-2555bbc3` / C API `0.19.0`）与 Angelica `2.2.43`（`2b46b4f6`）。

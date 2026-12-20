@@ -98,6 +98,7 @@ final class RenderOwnershipProbe {
                 verifyClearGlassWithPendingTerrain();
                 verifyClearCenterPass1GlassOverGlass(false);
                 verifyClearCenterPass1GlassOverGlass(true);
+                verifyDarkNightWaterAlphaDelta();
                 verifyEntityOwnershipShading();
                 verifyWeatherRefraction();
                 verifyUnresolvedSectionBounds();
@@ -588,6 +589,77 @@ final class RenderOwnershipProbe {
         } finally {
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             glDeleteFramebuffers(framebuffer);
+            glDeleteTextures(new int[]{hostColor, hostDepth, rtxColor, rtxDepth, physical, fallback});
+        }
+    }
+
+    private static void verifyDarkNightWaterAlphaDelta() {
+        int hostColor = texture(GL_RGBA8), hostDepth = texture(GL_DEPTH_COMPONENT32F);
+        int rtxColor = texture(GL_RGBA8), rtxDepth = texture(GL_R32F);
+        int physical = texture(GL_RGBA32F), fallback = texture(GL_R32F);
+        int fbo = glCreateFramebuffers();
+        glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, hostColor, 0);
+        glNamedFramebufferTexture(fbo, GL_DEPTH_ATTACHMENT, hostDepth, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glViewport(0, 0, WIDTH, 1);
+        try (var composite = new TerrainComposite(new CompositeDepthFrame<>()); var stack = stackPush()) {
+            composite.setProjection(70, WIDTH);
+            var target = TerrainComposite.currentTarget(fbo, WIDTH, 1);
+            float[] before = new float[WIDTH];
+            Arrays.fill(before, OPAQUE);
+            int[] black = new int[WIDTH];
+            depths(hostDepth, before);
+            colors(hostColor, black); // (0,0,0,255) pitch-black seabed at midnight
+            composite.captureTerrainPreview(target, true);
+            require(composite.checkpointLateRaster(target), "dark night water checkpoint");
+            composite.captureDeferredTranslucency(target, false, false);
+
+            // Pixel 0: host night water keeps RGB=(0,0,0) while changing alpha 255->180 and writing water depth.
+            // Pixel 1: same, plus DH Pass 1 later clears rasterColor alpha to 0 while keeping RGB=(0,0,0).
+            float[] after = before.clone();
+            after[0] = WATER;
+            after[1] = WATER;
+            depths(hostDepth, after);
+            var waterPixel = stack.bytes((byte) 0, (byte) 0, (byte) 0, (byte) 180);
+            glTextureSubImage2D(hostColor, 0, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, waterPixel);
+            glTextureSubImage2D(hostColor, 0, 1, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, waterPixel);
+            composite.captureDeferredTranslucency(target, true, false);
+            var dhZeroAlpha = stack.bytes((byte) 0, (byte) 0, (byte) 0, (byte) 0);
+            glTextureSubImage2D(hostColor, 0, 1, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, dhZeroAlpha);
+
+            int[] rtx = new int[WIDTH];
+            Arrays.fill(rtx, RTX);
+            colors(rtxColor, rtx);
+            float[] traced = new float[WIDTH];
+            Arrays.fill(traced, OPAQUE);
+            traced[0] = 0.84f;
+            traced[1] = 0.84f;
+            depths(rtxDepth, traced);
+            float[] fb = new float[WIDTH];
+            Arrays.fill(fb, 1f);
+            depths(fallback, fb);
+            var mask = stack.mallocFloat(WIDTH * 4);
+            for (int x = 0; x < WIDTH; x++) {
+                boolean isWater = x == 0 || x == 1;
+                mask.put(isWater ? WATER : 1f).put(0f).put(1f).put(1f);
+            }
+            glTextureSubImage2D(physical, 0, 0, 0, WIDTH, 1, GL_RGBA, GL_FLOAT, mask.flip());
+            var state = new TerrainComposite.DeferredTranslucency(physical, fallback, true, true, true,
+                    new CameraInfoParameterizedEXT(), 0, 0);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    0, 0, null, true, true, state, false), "dark night water composite draw");
+            var rgba = stack.malloc(WIDTH * 4);
+            glReadPixels(0, 0, WIDTH, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+            for (int px = 0; px <= 1; px++) {
+                int off = px * 4;
+                int rgb = Byte.toUnsignedInt(rgba.get(off)) << 16
+                        | Byte.toUnsignedInt(rgba.get(off + 1)) << 8 | Byte.toUnsignedInt(rgba.get(off + 2));
+                require(rgb == RTX, "dark night water pixel " + px + " expected RTX, got " + Integer.toHexString(rgb));
+            }
+            System.out.println("PASS dark night water with RGB=(0,0,0) and alpha delta retains RTX reflection");
+        } finally {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(fbo);
             glDeleteTextures(new int[]{hostColor, hostDepth, rtxColor, rtxDepth, physical, fallback});
         }
     }

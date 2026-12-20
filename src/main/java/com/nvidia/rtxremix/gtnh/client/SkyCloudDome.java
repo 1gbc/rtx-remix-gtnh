@@ -119,7 +119,7 @@ final class SkyCloudDome implements AutoCloseable {
         data.put(-x).put(y).put(z).put(SkyAtmosphere.SUN_RADIUS);
         data.put(x).put(-y).put(-z).put(SkyAtmosphere.SUN_RADIUS);
         data.put(cloudSun).put(cloudSun).put(cloudSun).put(72);
-        data.put(moon * 0.65f).put(moon * 0.8f).put(moon).put(4);
+        data.put(moon * 0.85f).put(moon * 0.90f).put(moon).put(4);
         data.put(0).put(0).put(1).put(-1); // All cloud pixels. There are no separate near meshes.
         data.put(0.06f).put(1).put(0.25f).put(1f / 90000);
         data.put(0).put(0).put(0).put(0);

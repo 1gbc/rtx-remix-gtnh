@@ -1764,14 +1764,16 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         var viewer = game.renderViewEntity;
         if (atmosphere == null || !supportsAtmosphere(game) || cameraUnderwater || viewer.isInsideOfMaterial(Material.water)
                 || viewer.isInsideOfMaterial(Material.lava)) {
-            composite.setAerialPerspective(camera.parameters(), 0, 0f);
+            composite.setAerialPerspective(camera.parameters(), 0, 0f, 1f);
             return;
         }
         float skylight = cameraSkylight(game);
         float rain = game.theWorld.getRainStrength(partialTicks);
         float distanceScale = (float) Math.sqrt(12.0 / Math.max(4, game.gameSettings.renderDistanceChunks));
         float density = (0.0028f + 0.0028f * rain) * distanceScale * skylight * skylight * number(Option.FOG) / 100f;
-        composite.setAerialPerspective(camera.parameters(), atmosphere.lightingTexture(), density);
+        float effectiveSunY = Float.isFinite(atmosphereSunY) ? atmosphereSunY : sunY;
+        composite.setAerialPerspective(camera.parameters(), atmosphere.lightingTexture(), density,
+                SkyAtmosphere.displayToneScale(effectiveSunY));
     }
 
     boolean acceptsWaterCapture() { return !waterFailed; }
@@ -1968,9 +1970,11 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         if (overcastDomeActive) directionalLights.draw(DirectionalLight.OVERCAST_DOME);
         if (skyAmbientActive) directionalLights.draw(DirectionalLight.SKY_AMBIENT);
         if (atmospheric && NATIVE_RTX_SKY) {
+            float sunCloudT = atmosphere != null ? atmosphere.sunDiscTransmittance() : 1f;
+            float moonCloudT = atmosphere != null ? atmosphere.moonDiscTransmittance() : 1f;
             skyCelestials.draw(game, camera.eyeX(), camera.eyeY(), camera.eyeZ(), camera.originX(), camera.originZ(),
                     lastSkyAngle, sunX, sunY, sunZ, game.theWorld.getMoonPhase(),
-                    game.theWorld.getStarBrightness(partialTicks), lastWeatherOpacity);
+                    game.theWorld.getStarBrightness(partialTicks), lastWeatherOpacity, sunCloudT, moonCloudT);
         }
         submitCloudShadows(game, partialTicks);
     }

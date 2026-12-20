@@ -28,7 +28,7 @@ final class SkyAtmosphere implements AutoCloseable {
     static final int BYTES_PER_PIXEL = 8;
     private static final int DOME_BYTES = WIDTH * HEIGHT * BYTES_PER_PIXEL;
     private static final int HORIZON_BYTES = WIDTH * 4 * Float.BYTES;
-    private static final int MEAN_BYTES = 4 * Float.BYTES;
+    private static final int STATS_BYTES = 3 * 4 * Float.BYTES;
     static final float SUN_RADIUS = (float) Math.toRadians(0.265);
     private static final String SHADER = "/assets/rtxremixgtnh/shaders/sky_atmosphere.comp";
     private static final int[] DRAW_STATE = {GL_DEPTH_TEST, GL_CULL_FACE, GL_ALPHA_TEST};
@@ -42,6 +42,7 @@ final class SkyAtmosphere implements AutoCloseable {
             uniform vec2 spread;
             uniform float opacity;
             uniform float moonPhase;
+            uniform float toneScale;
             in vec2 uv;
             out vec4 color;
             const float PI = 3.14159265358979323846;
@@ -56,7 +57,7 @@ final class SkyAtmosphere implements AutoCloseable {
                                   acos(clamp(skyDir.y, -1.0, 1.0)) / PI);
                 float height = float(textureSize(atmosphere, 0).y);
                 vec4 dome = texture(atmosphere, coord * vec2(1.0, (height - 1.0) / height));
-                vec3 radiance = dome.rgb;
+                vec3 radiance = dome.rgb * toneScale;
                 float sunDot = dot(dir, sun);
                 float disc = smoothstep(0.999975, 0.999993, sunDot);
                 radiance += vec3(15.0, 12.0, 8.0) * disc * dome.a;
@@ -90,6 +91,10 @@ final class SkyAtmosphere implements AutoCloseable {
     private final boolean[] drawState = new boolean[DRAW_STATE.length];
     private final float[] horizon = new float[WIDTH * 3];
     private final float[] upperMean = new float[3];
+    private float sunDiscTransmittance = 1f;
+    private float moonDiscTransmittance = 1f;
+    private boolean pendingCloudStats;
+    private float pendingToneScale = 1f;
     private int computeProgram;
     private int backgroundProgram;
     private int vao;
@@ -106,6 +111,7 @@ final class SkyAtmosphere implements AutoCloseable {
     private int spread;
     private int opacity;
     private int moonPhase;
+    private int toneScale;
     private int packBuffer;
     private long readbackFence;
     private ByteBuffer readback;
@@ -140,6 +146,7 @@ final class SkyAtmosphere implements AutoCloseable {
             spread = glGetUniformLocation(backgroundProgram, "spread");
             opacity = glGetUniformLocation(backgroundProgram, "opacity");
             moonPhase = glGetUniformLocation(backgroundProgram, "moonPhase");
+            toneScale = glGetUniformLocation(backgroundProgram, "toneScale");
             vao = glCreateVertexArrays();
             images[0] = texture(1024, 256, GL_RGBA32F);
             images[1] = texture(WIDTH, HEIGHT / 2, GL_RGBA32F);
@@ -148,7 +155,7 @@ final class SkyAtmosphere implements AutoCloseable {
             glTextureParameteri(images[3], GL_TEXTURE_WRAP_S, GL_REPEAT);
             images[4] = texture(WIDTH, HEIGHT, GL_RGBA16F);
             packBuffer = glCreateBuffers();
-            readback = MemoryUtil.memAlloc(DOME_BYTES + HORIZON_BYTES + MEAN_BYTES);
+            readback = MemoryUtil.memAlloc(DOME_BYTES + HORIZON_BYTES + STATS_BYTES);
             glNamedBufferData(packBuffer, (long) readback.capacity(), GL_STREAM_READ);
         } catch (IOException | RuntimeException error) {
             close();
@@ -159,9 +166,10 @@ final class SkyAtmosphere implements AutoCloseable {
     boolean generate(float sunX, float sunY, float sunZ, float sunlight, float moonlight, SkyCloudDome.Frame clouds,
             boolean refreshClouds, boolean cloudsLightScene, boolean refreshLighting, float lightingGain) {
         if (readbackFence != 0) return false;
+        float scatteringScale = UpstreamSkyLights.atmosphereScatteringScale(sunY);
         glProgramUniform4f(computeProgram, sunDirectionAndRadius, -sunX, sunY, sunZ, SUN_RADIUS);
         glProgramUniform4f(computeProgram, moonDirectionAndRadius, sunX, -sunY, -sunZ, SUN_RADIUS);
-        glProgramUniform4f(computeProgram, sunRadianceAndAtmosphereScale, sunlight, sunlight, sunlight, 1f);
+        glProgramUniform4f(computeProgram, sunRadianceAndAtmosphereScale, sunlight, sunlight, sunlight, scatteringScale);
         glProgramUniform4f(computeProgram, moonRadianceValue, 0.85f * moonlight, 0.90f * moonlight, moonlight, 0);
         int oldProgram = glGetInteger(GL_CURRENT_PROGRAM);
         int activeTexture = glGetInteger(GL_ACTIVE_TEXTURE);
@@ -189,7 +197,9 @@ final class SkyAtmosphere implements AutoCloseable {
             glDispatchCompute(1, 1, 1);
             glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
             if (clouds == null) cloudTexture = 0;
-            else if (refreshClouds && !cloudFailed) composeClouds(clouds, sunX, sunY, sunZ, sunlight, moonlight);
+            else if (refreshClouds && !cloudFailed) {
+                composeClouds(clouds, sunX, sunY, sunZ, sunlight * scatteringScale, moonlight * scatteringScale);
+            }
             environmentTexture = cloudTexture == 0 ? images[3] : cloudTexture;
             lightingTexture = cloudsLightScene ? environmentTexture : images[3];
             if (refreshLighting) {
@@ -205,7 +215,7 @@ final class SkyAtmosphere implements AutoCloseable {
                 glProgramUniform1i(computeProgram, pass, 3);
                 glDispatchCompute(WIDTH / 8, HEIGHT / 8, 1);
                 glMemoryBarrier(GL_TEXTURE_UPDATE_BARRIER_BIT);
-                queueReadback(lightingTexture);
+                queueReadback(lightingTexture, displayToneScale(sunY));
             }
         } finally {
             for (int i = 0; i < images.length; i++) {
@@ -246,7 +256,7 @@ final class SkyAtmosphere implements AutoCloseable {
         state[5] = glGetIntegeri(GL_IMAGE_BINDING_FORMAT, unit);
     }
 
-    private void queueReadback(int lightingSource) {
+    private void queueReadback(int lightingSource, float toneScaleValue) {
         int oldPackBuffer = glGetInteger(GL_PIXEL_PACK_BUFFER_BINDING);
         try (var stack = MemoryStack.stackPush()) {
             var state = stack.ints(GL_PACK_ALIGNMENT, GL_PACK_ROW_LENGTH, GL_PACK_SKIP_ROWS, GL_PACK_SKIP_PIXELS, GL_PACK_SWAP_BYTES);
@@ -257,11 +267,13 @@ final class SkyAtmosphere implements AutoCloseable {
             }
             glBindBuffer(GL_PIXEL_PACK_BUFFER, packBuffer);
             try {
+                pendingCloudStats = lightingSource == cloudTexture && cloudTexture != 0;
+                pendingToneScale = toneScaleValue;
                 glGetTextureSubImage(images[4], 0, 0, 0, 0, WIDTH, HEIGHT, 1, GL_RGBA, GL_HALF_FLOAT, DOME_BYTES, 0L);
                 glGetTextureSubImage(lightingSource, 0, 0, HEIGHT / 2 - 3, 0, WIDTH, 1, 1, GL_RGBA, GL_FLOAT,
                         HORIZON_BYTES, (long) DOME_BYTES);
-                glGetTextureSubImage(lightingSource, 0, 0, HEIGHT, 0, 1, 1, 1, GL_RGBA, GL_FLOAT,
-                        MEAN_BYTES, (long) (DOME_BYTES + HORIZON_BYTES));
+                glGetTextureSubImage(lightingSource, 0, 0, HEIGHT, 0, 3, 1, 1, GL_RGBA, GL_FLOAT,
+                        STATS_BYTES, (long) (DOME_BYTES + HORIZON_BYTES));
                 readbackFence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
             } finally {
                 glBindBuffer(GL_PIXEL_PACK_BUFFER, oldPackBuffer);
@@ -280,18 +292,32 @@ final class SkyAtmosphere implements AutoCloseable {
         glGetNamedBufferSubData(packBuffer, 0, readback.clear());
         for (int x = 0; x < WIDTH; x++) {
             for (int channel = 0; channel < 3; channel++) {
-                float radiance = readback.getFloat(DOME_BYTES + (x * 4 + channel) * Float.BYTES);
+                float radiance = readback.getFloat(DOME_BYTES + (x * 4 + channel) * Float.BYTES) * pendingToneScale;
                 horizon[x * 3 + channel] = (float) Math.pow(radiance / (1.083f + radiance), 1f / 2.2f);
             }
         }
-        int meanOffset = DOME_BYTES + HORIZON_BYTES;
+        int statsOffset = DOME_BYTES + HORIZON_BYTES;
         for (int channel = 0; channel < 3; channel++) {
-            float value = readback.getFloat(meanOffset + channel * Float.BYTES);
+            float value = readback.getFloat(statsOffset + channel * Float.BYTES);
             upperMean[channel] = Float.isFinite(value) && value > 0f ? value : 0f;
+        }
+        if (pendingCloudStats) {
+            float sunT = readback.getFloat(statsOffset + 8 * Float.BYTES);
+            float moonT = readback.getFloat(statsOffset + 9 * Float.BYTES);
+            sunDiscTransmittance = Float.isFinite(sunT) ? UpstreamSkyLights.clamp01(sunT) : 1f;
+            moonDiscTransmittance = Float.isFinite(moonT) ? UpstreamSkyLights.clamp01(moonT) : 1f;
+        } else {
+            sunDiscTransmittance = 1f;
+            moonDiscTransmittance = 1f;
         }
         horizonReady = true;
         upperMeanReady = true;
         return readback.limit(DOME_BYTES);
+    }
+
+    static float displayToneScale(float sunHeight) {
+        float vis = UpstreamSkyLights.celestialVisibility(sunHeight);
+        return (1.0f - vis) + vis * (1.0f / UpstreamSkyLights.UPSTREAM_DAY_SCATTERING_SCALE);
     }
 
     boolean canDraw() { return environmentTexture != 0; }
@@ -303,6 +329,10 @@ final class SkyAtmosphere implements AutoCloseable {
     float meanGreen() { return upperMean[1]; }
 
     float meanBlue() { return upperMean[2]; }
+
+    float sunDiscTransmittance() { return sunDiscTransmittance; }
+
+    float moonDiscTransmittance() { return moonDiscTransmittance; }
 
     int lightingTexture() { return lightingTexture; }
 
@@ -319,6 +349,10 @@ final class SkyAtmosphere implements AutoCloseable {
         horizonReady = false;
         upperMeanReady = false;
         upperMean[0] = upperMean[1] = upperMean[2] = 0f;
+        sunDiscTransmittance = 1f;
+        moonDiscTransmittance = 1f;
+        pendingCloudStats = false;
+        pendingToneScale = 1f;
         environmentTexture = 0;
         cloudTexture = 0;
         lightingTexture = 0;
@@ -397,6 +431,7 @@ final class SkyAtmosphere implements AutoCloseable {
             glUniform2f(spread, height * camera.aspect, height);
             glUniform1f(opacity, alpha);
             glUniform1f(moonPhase, phase);
+            glUniform1f(toneScale, displayToneScale(sunY));
             glDrawArrays(GL_TRIANGLES, 0, 3);
         } finally {
             glBindSampler(0, oldSampler);

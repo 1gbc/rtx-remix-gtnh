@@ -26,6 +26,8 @@ final class UpstreamSkyLights {
     static final float OVERCAST_MEAN_G = 0.26890025f;
     static final float OVERCAST_MEAN_B = 0.31064802f;
     static final float DEFAULT_MIE_SCATTERING_ANISOTROPY = 0.9f;
+    static final float UPSTREAM_DAY_SCATTERING_SCALE = 16.0f;
+    static final float UPSTREAM_NIGHT_SCATTERING_SCALE = 70.0f;
 
     private UpstreamSkyLights() {}
 
@@ -59,6 +61,18 @@ final class UpstreamSkyLights {
     static float celestialVisibility(float height) {
         float t = clamp01((height + 0.15f) / 0.20f);
         return t * t * (3.0f - 2.0f * t);
+    }
+
+    /**
+     * Port of NVIDIA upstream {@code AtmosphericSkyGenerator.atmosphereScatteringScale(float sunHeight)}:
+     * scales Rayleigh+Mie sky scattering and volumetric cloud illuminance by 16x in daytime and
+     * 70x at night so the sky dome, clouds, and SKY_AMBIENT_RECT stay in photometric balance with
+     * the 30.0 sun / 0.06 moon distant lights and 3D celestial billboards.
+     */
+    static float atmosphereScatteringScale(float sunHeight) {
+        float visibility = celestialVisibility(sunHeight);
+        return UPSTREAM_DAY_SCATTERING_SCALE * visibility
+                + UPSTREAM_NIGHT_SCATTERING_SCALE * (1.0f - visibility);
     }
 
     static float[] directAtmosphereTransmittance(float height) {

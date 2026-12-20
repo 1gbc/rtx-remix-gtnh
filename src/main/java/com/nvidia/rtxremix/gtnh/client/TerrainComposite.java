@@ -57,6 +57,7 @@ final class TerrainComposite implements AutoCloseable {
             uniform vec3 worldRight;
             uniform vec3 worldUp;
             uniform float aerialDensity;
+            uniform float aerialExposure;
             uniform bool translucent;
             uniform bool specialOnly;
             uniform bool preserveColor;
@@ -263,7 +264,7 @@ final class TerrainComposite implements AutoCloseable {
                 float azimuth = dot(ray.xz, ray.xz) < 1e-10 ? 0.25 : (atan(ray.z, -ray.x) + PI * 0.5) / (2.0 * PI);
                 float height = float(textureSize(aerialSky, 0).y);
                 // Match the sky's horizon color and display transform along this ray.
-                vec3 sky = texture(aerialSky, vec2(azimuth, 0.5 * (height - 1.0) / height)).rgb;
+                vec3 sky = texture(aerialSky, vec2(azimuth, 0.5 * (height - 1.0) / height)).rgb * aerialExposure;
                 float extinction = 1.0 - exp(-aerialDensity * path * smoothstep(0.0, 48.0, path));
                 vec3 radiance = pow(max(surfaceColor, vec3(0.0)), vec3(2.2));
                 vec3 scattered = mix(radiance, sky / (1.083 + sky), extinction);
@@ -460,7 +461,9 @@ final class TerrainComposite implements AutoCloseable {
                 if (hasTranslucentFallback && texelFetch(translucentFallbackDepth, pixel, 0).r < before) return 1.0;
                 vec4 beforeColor = texelFetch(beforeWaterColor, pixel, 0);
                 vec4 afterColor = texelFetch(afterWaterColor, pixel, 0);
-                bool sameColor = all(equal(beforeColor.rgb, afterColor.rgb));
+                // Keep full RGBA comparison inside the translucent bracket: at midnight,
+                // host water over a pitch-black seabed can keep RGB=(0,0,0) while changing alpha.
+                bool sameColor = all(equal(beforeColor, afterColor));
                 // A clear CTM texel can pass the host depth test without changing its color.
                 bool validColorDelta = unchangedGlassDepth ? sameColor
                         : sameColor == hostTranslucentDepthOnly || (glass && deferredWaterWritesDepth && sameColor);
@@ -1317,6 +1320,7 @@ final class TerrainComposite implements AutoCloseable {
     private final int worldRight;
     private final int worldUp;
     private final int aerialDensity;
+    private final int aerialExposure;
     private final int legacyDepthCut;
     private final int seedRemixDepth;
     private final int checkRemixAlpha;
@@ -1441,6 +1445,8 @@ final class TerrainComposite implements AutoCloseable {
         worldRight = glGetUniformLocation(program, "worldRight");
         worldUp = glGetUniformLocation(program, "worldUp");
         aerialDensity = glGetUniformLocation(program, "aerialDensity");
+        aerialExposure = glGetUniformLocation(program, "aerialExposure");
+        glProgramUniform1f(program, aerialExposure, 1f);
         legacyDepthCut = glGetUniformLocation(program, "legacyDepthCut");
         seedRemixDepth = glGetUniformLocation(program, "seedRemixDepth");
         checkRemixAlpha = glGetUniformLocation(program, "checkRemixAlpha");
@@ -1512,8 +1518,13 @@ final class TerrainComposite implements AutoCloseable {
     }
 
     void setAerialPerspective(CameraInfoParameterizedEXT camera, int skyTexture, float density) {
+        setAerialPerspective(camera, skyTexture, density, 1f);
+    }
+
+    void setAerialPerspective(CameraInfoParameterizedEXT camera, int skyTexture, float density, float exposure) {
         aerialSky = density > 0f ? skyTexture : 0;
         glProgramUniform1f(program, aerialDensity, aerialSky == 0 ? 0f : density);
+        glProgramUniform1f(program, aerialExposure, exposure);
         if (aerialSky == 0) return;
         setWorldBasis(camera);
     }

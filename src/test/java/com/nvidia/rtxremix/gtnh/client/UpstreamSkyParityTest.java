@@ -139,6 +139,18 @@ class UpstreamSkyParityTest {
     }
 
     @Test
+    void atmosphereScatteringScaleMatchesUpstreamDay16Night70Curve() {
+        assertEquals(16.0f, UpstreamSkyLights.atmosphereScatteringScale(0.5f), 1e-5f);
+        assertEquals(16.0f, UpstreamSkyLights.atmosphereScatteringScale(0.05f), 1e-5f);
+        assertEquals(43.0f, UpstreamSkyLights.atmosphereScatteringScale(-0.05f), 1e-4f);
+        assertEquals(70.0f, UpstreamSkyLights.atmosphereScatteringScale(-0.15f), 1e-5f);
+        assertEquals(70.0f, UpstreamSkyLights.atmosphereScatteringScale(-0.5f), 1e-5f);
+
+        assertEquals(1.0f / 16.0f, SkyAtmosphere.displayToneScale(0.5f), 1e-5f);
+        assertEquals(1.0f, SkyAtmosphere.displayToneScale(-0.5f), 1e-5f);
+    }
+
+    @Test
     void celestialStarsAndBillboardsMatchUpstreamGeometry() {
         float[] stars = SkyCelestials.buildVanillaStarPositions();
         assertTrue(stars.length > 4000);

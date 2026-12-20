@@ -73,7 +73,7 @@ final class SkyCelestials implements AutoCloseable {
 
     void draw(Minecraft game, double eyeX, double eyeY, double eyeZ, int originX, int originZ,
             float skyAngle, float sunX, float sunY, float sunZ, int moonPhase, float starBrightness,
-            float weatherOpacity) {
+            float weatherOpacity, float sunCloudTransmittance, float moonCloudTransmittance) {
         if (failed || !ensureInitialized(game)) return;
         float camX = (float) (eyeX - originX);
         float camY = (float) eyeY;
@@ -81,8 +81,10 @@ final class SkyCelestials implements AutoCloseable {
 
         float weatherVisibility = Math.max(0.0f, 1.0f - UpstreamSkyLights.clamp01(weatherOpacity));
         float starsOpacity = UpstreamSkyLights.clamp01(starBrightness) * weatherVisibility;
-        float sunOpacity = celestialBodyOpacity(sunY) * weatherVisibility;
-        float moonOpacity = celestialBodyOpacity(-sunY) * weatherVisibility;
+        float sunOpacity = celestialBodyOpacity(sunY) * weatherVisibility
+                * UpstreamSkyLights.clamp01(sunCloudTransmittance);
+        float moonOpacity = celestialBodyOpacity(-sunY) * weatherVisibility
+                * UpstreamSkyLights.clamp01(moonCloudTransmittance);
 
         try {
             if (starsOpacity > 0.0f) {
@@ -198,7 +200,7 @@ final class SkyCelestials implements AutoCloseable {
                 pixels.flip();
                 return api.createTextureFromMemory(TextureFromMemoryInfo.builder()
                         .hash(HASH_ALLOCATOR.getAndIncrement())
-                        .format(TextureFormat.RGBA8_UNORM)
+                        .format(TextureFormat.RGBA8_SRGB)
                         .purpose(TexturePurpose.COLOR)
                         .size(width, height)
                         .pixelData(pixels)
