@@ -15,6 +15,7 @@ uniform bool CheckRemixAlpha;
 uniform bool HasHostDepth;
 uniform bool HasLightmap;
 uniform bool HasHostColor;
+uniform bool HostColorIsComposite;
 uniform bool Snow;
 uniform mat4 ProjMat;
 
@@ -41,9 +42,12 @@ float screenFade(vec2 uv) {
 vec4 sceneColor(vec2 uv) {
     vec4 traced = texture(Sampler1, uv);
     vec2 hostUv = vec2(uv.x, 1.0 - uv.y);
-    // The GTNH frame keeps the visible host sky. Use the existing checkpoint for
-    // rays which both renderers identify as sky, so rain does not uncover the lighting dome.
-    if (HasHostColor && texture(RemixDepth, uv).r >= 1.0 && texture(HostDepth, hostUv).r >= 1.0) {
+    // When native RTX sky is active, HostColor holds the completed GTNH composite
+    // (native sky, DH aerial perspective, shaded LODs, and water scattering) so rain
+    // never punches raw pre-composite stripes through distant terrain or sky.
+    // On host-sky fallback paths, substitute HostColor only on sky misses.
+    if (HasHostColor && (HostColorIsComposite
+            || (texture(RemixDepth, uv).r >= 1.0 && texture(HostDepth, hostUv).r >= 1.0))) {
         traced.rgb = texture(HostColor, hostUv).rgb;
     }
     return traced;

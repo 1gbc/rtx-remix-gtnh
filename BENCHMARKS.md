@@ -1,5 +1,15 @@
 # RTX 5070 基准与对照
 
+## 2026-12-20 复核修复（月旁红蓝三角、雨天崩溃、DH 远山雨滴条纹与 DH 夜空一致性）
+
+RTX 5070（驱动 621.24）、GTNH 2.9.0 隔离实例、Runtime `2555bbc3`（C API `0.19.0`）、1280×720 自定义预设（`rtx.graphicsPreset = 4`）。干净发布包：`rtxremixgtnh-0.1.0-alpha.1-20261220-6.jar`（`1,135,886` bytes，零 QA 类，SHA-256 `28649A6E054285B0CBD18F10D2612445E944311E68987090303F44F60874D6CE`）。
+
+- **离线与离屏**：`319/319` JVM 单测通过（含 64 字节天体顶点 ABI、阴云纹理场景引用生命周期）；`RenderOwnershipProbe` 全项 PASS（新增低分辨率手部/原生天空、DH 远山/远水、DH Pass 1 清零天空 alpha、`HostColorIsComposite` 雨滴远山合成取样断言）；`NightCutoutProbe` `224/224` PASS。
+- **Codex 独立复核基线 `2a755b0`（2560×1440，DH 关闭）**：月右方 `x 51%–60% / y 40%–66%` 异常红像素（`R>105 && R>G+40 && R>B+25`）在自定义预设 Native `2560×1440` 从 `755/754/754 → 0/0/0`，DLSS Quality `1707×960` 从 `783/785/779 → 0/0/0`；基线小雨首次触发 `Texture is outside this scene`，修复后晴/小雨/大雨/雷暴/洞穴/水下全流程零崩溃。
+- **补全两轮自定义预设实机复核（DH 开启 `skyfix_dhon2` 与 DH 关闭 `skyfix_dhoff`，1280×720）**：
+  - **夜空月亮分档**：Native（主深度 `1280×720`）、DLSS Quality+RR（`853×480`）、DLSS Perf+RR（`640×360`）在 DH 开启与关闭下异常红像素全为 **`0`**；修复 `DirectFrameProof`/`TerrainComposite` `.rgb` 对比后，DH 开启下 `proof=[rej=0,grp=3600]` 全档通过，月亮高亮像素与 DH 关闭完全一致（Native `1067 vs 1067`、DLSS Q `1083 vs 1079`、DLSS P `1099 vs 1097`）。
+  - **雨雪、DH 远山与洞穴/水下配置层**：小雨/大雨/雷暴/降雪下 `localtonemap.shadows` 平滑过渡 `1.4 → 1.58 → 1.75 → 2.0 → 1.4 → 1.75`，介质透射距离 `200 → 103.1 → 10 → 20（洞穴/水下）→ 10.2`，洞穴/水下/离水 `volumetrics.anisotropy` 为 `-0.2 → 0.4 → -0.2`；DH 开启小雨远山区域黑条纹像素从 `393` 降至 **`0`**，远山与雨滴折射过渡平滑自然。
+
 ## 2026-12-20 上游 1.21.1 全量天空、光照与 2555bbc3 实机对照
 
 RTX 5070（驱动 621.24）、GTNH 2.9.0 隔离实例、Runtime `2555bbc3`（C API `0.19.0`）、1280×720 Native Present。干净发布包：`rtxremixgtnh-0.1.0-alpha.1-20261220-5.jar`（`1,135,064` bytes，零 QA 类，SHA-256 `ED093AD5B4B6706379ED9035B03DBD93AF87F2F23C11C7EC0402227249B04E00`）。

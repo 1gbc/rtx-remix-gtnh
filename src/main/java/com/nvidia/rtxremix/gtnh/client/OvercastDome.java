@@ -3,7 +3,7 @@ package com.nvidia.rtxremix.gtnh.client;
 import com.nvidia.rtxremix.LightInfo;
 import com.nvidia.rtxremix.LightInfoDomeEXT;
 import com.nvidia.rtxremix.MaterialInfoOpaqueEXT;
-import com.nvidia.rtxremix.RemixAPI;
+import com.nvidia.rtxremix.core.RemixTextureStore;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -17,7 +17,7 @@ final class OvercastDome implements AutoCloseable {
     static final String RELATIVE_PATH = "textures/overcast_thunderstorm_bc6u.dds";
     private static final float UPDATE_DELTA = 1.0e-4f;
 
-    private final RemixAPI api;
+    private final RemixTextureStore textures;
     private final Path texturePath;
     private long textureHandle;
     private boolean failed;
@@ -25,8 +25,8 @@ final class OvercastDome implements AutoCloseable {
     private float lastIntensity = -1.0f;
     private boolean active;
 
-    OvercastDome(RemixAPI api, Path gameDirectory) {
-        this.api = api;
+    OvercastDome(RemixTextureStore textures, Path gameDirectory) {
+        this.textures = textures;
         this.texturePath = gameDirectory.resolve(RELATIVE_PATH);
     }
 
@@ -86,7 +86,8 @@ final class OvercastDome implements AutoCloseable {
             return false;
         }
         try {
-            textureHandle = api.createTextureFromFile(texturePath.toAbsolutePath().toString());
+            // Retained sky lights validate and retain their dome texture in this same scene.
+            textureHandle = textures.createFromFile(texturePath.toAbsolutePath().toString());
             if (textureHandle == 0) {
                 throw new IllegalStateException("Remix returned null overcast texture handle");
             }
@@ -103,10 +104,9 @@ final class OvercastDome implements AutoCloseable {
     public void close() {
         resetLightState();
         if (textureHandle != 0) {
-            try {
-                api.destroyTexture(textureHandle);
-            } catch (RuntimeException ignored) {}
+            textures.destroy(textureHandle);
             textureHandle = 0;
         }
+        failed = false;
     }
 }

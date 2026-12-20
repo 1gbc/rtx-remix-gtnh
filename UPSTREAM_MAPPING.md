@@ -1,5 +1,13 @@
 # 上游源码映射与差异审计
 
+## 2026-12-20 天体顶点、阴云归属与 DH 雨雪/夜空修复
+
+- **Upstream Reference** 基线 `2a755b0156f77176928e1b44b12b6243c8b37a57`，对照 NVIDIA `rtx-remix-minecraft` `main` `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime `minecraft-rtx2-2555bbc3` / C API `0.19.0`）与 Angelica `2.2.43`（`2b46b4f6`）。
+- **Reference Files** 上游 `SkyRenderer.java`、`RemixMeshSurface.java`、`HardcodedVertex.java`、`remixbridge.cpp`、`remix_c.h`（`remixapi_HardcodedVertex` 步长 64 字节）；本地 `SkyCelestials.java`、`OvercastDome.java`、`RemixSession.java`、`TerrainComposite.java`、`DirectFrameProof.java`、`RemixWeather.java`、`rain_refraction.fsh`、`UpstreamSkyParityTest.java`、`RenderOwnershipProbe.java`。
+- **Porting Strategy** A 类复用 `HardcodedVertex.writeTo` 写完整 64 字节天体顶点；B 类适配 GTNH `RendererScene.textures()` 阴云贴图引用计数、`HostColorIsComposite` 合成后雨滴折射取样及 `.rgb` 可见通道帧缓冲变更判定。
+- **Required Differences** 上游无 DH 远景大气透视合成与 DH Pass 1 透明拷贝。GTNH 在原生天空有待画降水时按需把已完成合成的帧缓冲复制到 `rasterColor` 供 `rain_refraction.fsh` 折射取样（消除天空误取旧背景与 DH 远山黑白竖条纹，无降水零额外复制）；帧缓冲变更对比仅比较可见 `.rgb` 通道，避免 DH Pass 1 清零天空 alpha 误触发整帧直出拒绝与夜空回退。
+- **Tests** `319/319` JVM 单测、`RenderOwnershipProbe`、`NightCutoutProbe`（224/224）及自定义预设 DH 开/关双轮 RTX 5070 实机复核全通过，详见 [实机基准](BENCHMARKS.md#2026-12-20-复核修复月旁红蓝三角雨天崩溃dh-远山雨滴条纹与-dh-夜空一致性)。
+
 ## 上游 1.21.1 全量天空、光照、时段配置层与 2555bbc3 对齐（2026-12-20）
 
 - **Upstream Reference** NVIDIA `rtx-remix-minecraft` `main` `bf4d8711020e01953bed13fa0eb13122ae79190e` 配 Runtime `minecraft-rtx2-2555bbc3-win64-release`（C API `0.19.0`）。完整保留近期夜间樱花树冠修复（`cf37c4e`）、Codex 昼间镂空双面修复（`92f83b6`）及 `1.0` 天空穹顶与 `SKY_AMBIENT_RECT`（`ce3634d`）。

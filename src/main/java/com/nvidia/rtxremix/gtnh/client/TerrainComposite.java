@@ -416,7 +416,7 @@ final class TerrainComposite implements AutoCloseable {
             float visiblePhysicalSurface(ivec2 pixel, float surfaceDepth, bool glass);
             bool changedSinceTerrain(ivec2 pixel, float depth, vec4 colorAtCheckpoint) {
                 return hasTerrainPreview && depth == texelFetch(terrainPreviewDepth, pixel, 0).r
-                        && any(notEqual(colorAtCheckpoint, texelFetch(terrainPreviewColor, pixel, 0)));
+                        && any(notEqual(colorAtCheckpoint.rgb, texelFetch(terrainPreviewColor, pixel, 0).rgb));
             }
             bool sameWaterFront(float raster, float mask) {
                 // Two independently rasterized D24 planes can differ by a few
@@ -460,14 +460,14 @@ final class TerrainComposite implements AutoCloseable {
                 if (hasTranslucentFallback && texelFetch(translucentFallbackDepth, pixel, 0).r < before) return 1.0;
                 vec4 beforeColor = texelFetch(beforeWaterColor, pixel, 0);
                 vec4 afterColor = texelFetch(afterWaterColor, pixel, 0);
-                bool sameColor = all(equal(beforeColor, afterColor));
+                bool sameColor = all(equal(beforeColor.rgb, afterColor.rgb));
                 // A clear CTM texel can pass the host depth test without changing its color.
                 bool validColorDelta = unchangedGlassDepth ? sameColor
                         : sameColor == hostTranslucentDepthOnly || (glass && deferredWaterWritesDepth && sameColor);
                 if (changedSinceTerrain(pixel, before, beforeColor)
                         || !validColorDelta
-                        || any(notEqual(beforeColor, texelFetch(beforeLateColor, pixel, 0)))
-                        || any(notEqual(afterColor, texelFetch(rasterColor, pixel, 0)))
+                        || any(notEqual(beforeColor.rgb, texelFetch(beforeLateColor, pixel, 0).rgb))
+                        || any(notEqual(afterColor.rgb, texelFetch(rasterColor, pixel, 0).rgb))
                         || before != texelFetch(beforeLateDepth, pixel, 0).r
                         || after != texelFetch(terrainDepth, pixel, 0).r) return 1.0;
                 return surfaceDepth;
@@ -957,7 +957,7 @@ final class TerrainComposite implements AutoCloseable {
                     ivec2 pixel = ivec2(gl_FragCoord.xy);
                     if (preserveHand) {
                         if ((hasHandDepth && texelFetch(solidLeafDepth, pixel, 0).r < 1.0)
-                                || any(notEqual(texelFetch(beforeHandColor, pixel, 0), texelFetch(rasterColor, pixel, 0)))) {
+                                || any(notEqual(texelFetch(beforeHandColor, pixel, 0).rgb, texelFetch(rasterColor, pixel, 0).rgb))) {
                             discard;
                         }
                     }
@@ -1050,7 +1050,7 @@ final class TerrainComposite implements AutoCloseable {
                     ivec2 pixel = ivec2(gl_FragCoord.xy);
                     // The leaf-depth sampler is free while the hand framebuffer is active.
                     if ((hasHandDepth && texelFetch(solidLeafDepth, pixel, 0).r < 1.0)
-                            || any(notEqual(texelFetch(beforeHandColor, pixel, 0), texelFetch(rasterColor, pixel, 0)))) {
+                            || any(notEqual(texelFetch(beforeHandColor, pixel, 0).rgb, texelFetch(rasterColor, pixel, 0).rgb))) {
                         discard;
                     }
                 }
@@ -1092,7 +1092,7 @@ final class TerrainComposite implements AutoCloseable {
                 if (preserveLaterRaster) {
                     ivec2 pixel = ivec2(gl_FragCoord.xy);
                     if (texelFetch(beforeLateDepth, pixel, 0).r != texelFetch(terrainDepth, pixel, 0).r
-                            || any(notEqual(texelFetch(beforeLateColor, pixel, 0), texelFetch(rasterColor, pixel, 0)))) {
+                            || any(notEqual(texelFetch(beforeLateColor, pixel, 0).rgb, texelFetch(rasterColor, pixel, 0).rgb))) {
                         discard;
                     }
                 }
@@ -1361,6 +1361,8 @@ final class TerrainComposite implements AutoCloseable {
     private final int hasTranslucentFallback;
     private int depthCopy;
     private int weatherDepth;
+    private boolean weatherNativeSky;
+    private int weatherCompositeColor;
     private int depthWidth;
     private int depthHeight;
     private int depthCopyFormat;
@@ -1593,7 +1595,16 @@ final class TerrainComposite implements AutoCloseable {
 
     boolean hasHandBackground() { return handBackground; }
     int weatherWorldDepth() { return weatherDepth; }
-    int weatherHostColor() { return rasterColor; }
+    boolean weatherColorIsComposite() { return weatherNativeSky && weatherCompositeColor != 0 && rasterColor != 0; }
+    int weatherHostColor() {
+        // On native RTX sky frames, copy the completed composite (including native sky,
+        // DH aerial perspective, shaded LODs, and water scattering) on demand only when
+        // precipitation is pending. Fallback host-sky paths keep their pre-composite snapshot.
+        if (!weatherNativeSky) return rasterColor;
+        if (weatherCompositeColor == 0 || rasterColor == 0) return 0;
+        copyHostColor(weatherCompositeColor, rasterColor, depthWidth, depthHeight);
+        return rasterColor;
+    }
     void markHandDrawn() { handDrawn = true; }
 
     boolean canCaptureLateRaster(CompositeDepthFrame.Target target) {
@@ -2220,7 +2231,11 @@ final class TerrainComposite implements AutoCloseable {
             if (leaves != 0 && keepTerrainDepth) {
                 copyHostDepth(target, terrainBeforeEntities, width, height);
             }
-            if (needsRasterColor) weatherDepth = opaqueDepth;
+            if (needsRasterColor) {
+                weatherDepth = opaqueDepth;
+                weatherNativeSky = rtxSky;
+                weatherCompositeColor = srcColor;
+            }
             return true;
         } finally {
             for (int bits = usedUnits; bits != 0; bits &= bits - 1) {
@@ -2627,6 +2642,8 @@ final class TerrainComposite implements AutoCloseable {
         waterFramebuffer = 0;
         waterDepth = 0;
         weatherDepth = 0;
+        weatherNativeSky = false;
+        weatherCompositeColor = 0;
         terrainBeforeEntities = 0;
         terrainPreviewDepth = 0;
         terrainPreviewColor = 0;

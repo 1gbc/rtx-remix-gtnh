@@ -1,10 +1,15 @@
 package com.nvidia.rtxremix.gtnh.client;
 
+import com.nvidia.rtxremix.HardcodedVertex;
+import com.nvidia.rtxremix.LightInfo;
 import com.nvidia.rtxremix.MaterialInfoOpaqueEXT;
 import com.nvidia.rtxremix.Transform;
+import com.nvidia.rtxremix.core.FakeRendererScene;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
@@ -13,6 +18,99 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 class UpstreamSkyParityTest {
+    @Test
+    void nativeMoonAndSunQuadsInitializeEveryByteIncludingAtlasBounds() {
+        assertEquals(64, HardcodedVertex.STRIDE);
+        var data = ByteBuffer.allocateDirect(4 * 64).order(ByteOrder.nativeOrder());
+        for (int phase = -1; phase < 8; phase++) {
+            float minU = phase < 0 ? 0 : phase % 4 * 0.25f;
+            float maxU = phase < 0 ? 1 : minU + 0.25f;
+            float minV = phase < 0 ? 0 : phase / 4 * 0.5f;
+            float maxV = phase < 0 ? 1 : minV + 0.5f;
+            poison(data);
+            SkyCelestials.writeQuadVertices(data, minU, minV, maxU, maxV);
+            assertEquals(256, data.remaining());
+            checkVertex(data, -1, -1, 0, minU, maxV);
+            checkVertex(data, 1, -1, 0, maxU, maxV);
+            checkVertex(data, 1, 1, 0, maxU, minV);
+            checkVertex(data, -1, 1, 0, minU, minV);
+            assertFalse(data.hasRemaining());
+        }
+    }
+
+    @Test
+    void nativeStarVerticesFollowTheAbiThroughTheLastCorner() {
+        var stars = SkyCelestials.buildVanillaStarPositions();
+        var data = ByteBuffer.allocateDirect(stars.length / 3 * 64).order(ByteOrder.nativeOrder());
+        poison(data);
+        SkyCelestials.writeStarVertices(data, stars);
+        assertEquals(data.capacity(), data.remaining());
+        for (int i = 0; i < stars.length; i += 3) {
+            checkVertex(data, stars[i], stars[i + 1], stars[i + 2], 0, 0);
+        }
+        assertFalse(data.hasRemaining());
+        assertThrows(IllegalArgumentException.class, () -> SkyCelestials.writeStarVertices(data, new float[9]));
+    }
+
+    private static void poison(ByteBuffer data) {
+        data.clear();
+        while (data.hasRemaining()) data.putInt(0xCDCDCDCD);
+        data.clear();
+    }
+
+    private static void checkVertex(ByteBuffer data, float x, float y, float z, float u, float v) {
+        assertEquals(x, data.getFloat());
+        assertEquals(y, data.getFloat());
+        assertEquals(z, data.getFloat());
+        assertEquals(0f, data.getFloat());
+        assertEquals(0f, data.getFloat());
+        assertEquals(-1f, data.getFloat());
+        assertEquals(u, data.getFloat());
+        assertEquals(v, data.getFloat());
+        assertEquals(0xFFFFFFFF, data.getInt());
+        for (int i = 0; i < 7; i++) assertEquals(0, data.getInt());
+    }
+
+    @Test
+    void rainRetainsTheSceneTextureUntilTheLastLightIsRemoved(@TempDir Path game) throws Exception {
+        var fixture = new FakeRendererScene(true);
+        var scene = fixture.scene;
+        var lights = scene.skyLights().<String, LightInfo>registry(info -> info);
+        Path dds = game.resolve(OvercastDome.RELATIVE_PATH);
+        Files.createDirectories(dds.getParent());
+        Files.createFile(dds);
+        try (var dome = new OvercastDome(scene.textures(), game)) {
+            assertNull(dome.prepare(0f, 0f));
+            assertTrue(fixture.liveTextures.isEmpty());
+            var rain = dome.prepare(0.5f, 1f);
+            long texture = rain.domeExt.colorTexture;
+            assertTrue(fixture.liveTextures.contains(texture));
+            lights.update("overcast", rain);
+            assertNull(dome.prepare(0.5f, 1f));
+            var storm = dome.prepare(1f, 2f);
+            assertEquals(texture, storm.domeExt.colorTexture);
+            lights.update("overcast", storm);
+            assertThrows(IllegalStateException.class, () -> scene.textures().destroy(texture));
+            assertNull(dome.prepare(0f, 0f));
+            assertFalse(dome.active());
+            lights.remove("overcast");
+            lights.update("overcast", dome.prepare(1f, 2f));
+            lights.remove("overcast");
+            assertEquals(1, fixture.liveTextures.size());
+        }
+        assertTrue(fixture.liveTextures.isEmpty());
+    }
+
+    @Test
+    void absentDdsUsesTheWeatherFallbackWithoutCreatingATexture(@TempDir Path game) {
+        var fixture = new FakeRendererScene(true);
+        try (var dome = new OvercastDome(fixture.scene.textures(), game)) {
+            assertFalse(dome.isAvailable());
+            assertNull(dome.prepare(1f, 2f));
+            assertFalse(dome.active());
+            assertTrue(fixture.liveTextures.isEmpty());
+        }
+    }
 
     @Test
     void dualSunMoonEvaluationMatchesUpstreamNoonMidnightAndWeather() {

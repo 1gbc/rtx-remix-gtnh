@@ -1,5 +1,12 @@
 # 兼容性记录
 
+### 2026-12-20 天体、阴云、DH 雨滴与 DH 夜空修复验证
+
+- 目标环境：GTNH 2.9.0、Angelica 2.2.43、LWJGL3ify 3.0.42 与 Runtime `2555bbc3`（C API `0.19.0`）；旧版 Runtime 不能只换此 JAR。
+- 自定义天空处理器、无天空及非地表维度继续由宿主绘制（Personal Space 白名单仍经处理器检查）；`-Drtxremix.gtnh.nativeRtxSky=false` 可恢复旧背景路径。
+- 自定义 `localtonemap.shadows` 优先于雨天与雷暴层；独立档位验证需使用自定义预设（`rtx.graphicsPreset=4`）并核对实际主深度分辨率。
+- DH 开启与关闭均已通过自定义预设 Native / DLSS Quality / DLSS Perf 夜空月亮、小雨/大雨/雷暴、降雪、洞穴与水下全套实机复核，DH Pass 1 清零天空 alpha 不再触发夜空回退，DH 远山雨天折射不再出现黑白竖条纹。
+
 ### 上游 1.21.1 全量天空、光照、配置层与 2555bbc3 实机验证（2026-12-20）
 
 RTX 5070（驱动 621.24）、GTNH 2.9.0、Angelica 2.2.43、Runtime `2555bbc3`（C API `0.19.0`）、1280×720 Native Present。

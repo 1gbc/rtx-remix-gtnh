@@ -1249,6 +1249,26 @@ final class RenderOwnershipProbe {
                     "DLSS direct output preserves the held first-person hand");
             require(readColor(WIDTH - 1) == HOST_BACKGROUND,
                     "DLSS direct output preserves host sky pixels");
+            int fallbackWeather = composite.weatherHostColor();
+            require(fallbackWeather != 0 && readTextureColor(fallbackWeather, WIDTH - 1) == HOST_BACKGROUND,
+                    "rain retains the host sky on the fallback path");
+            composite.setNativeRtxSky(true);
+            try {
+                colors(hostColor, host);
+                depths(hostDepth, raster);
+                require(composite.drawTerrain(target, rayColor, reducedDepth, 0.05f, 256f, false, 0, 0, null,
+                        true, true, null, false, direct), "native sky with DLSS and a late hand");
+                require(readColor(WIDTH - 1) == RTX && readDepth(WIDTH - 1) == 1f,
+                        "native sky uses full-resolution color and far depth on a reduced-depth miss");
+                int nativeWeather = composite.weatherHostColor();
+                require(nativeWeather != 0 && readTextureColor(nativeWeather, WIDTH - 1) == RTX
+                        && readTextureColor(nativeWeather, 1) == HOST_OVERLAY,
+                        "native sky rain samples the completed composite instead of the old raster sky");
+                require(readColor(1) == HOST_OVERLAY && Math.abs(readDepth(1) - 0.25f) < 1e-6f,
+                        "native sky preserves the first-person hand");
+            } finally {
+                composite.setNativeRtxSky(false);
+            }
             composite.discardLateRasterCheckpoint();
 
             // Also verify DLSS direct output without hand keeps exact full-res terrain depth untouched.
@@ -1325,6 +1345,24 @@ final class RenderOwnershipProbe {
                         "open sky stays host sky under extended Remix far plane");
                 int wetMask = texture(GL_R32F);
                 try {
+                    composite.setNativeRtxSky(true);
+                    colors(hostColor, host);
+                    depths(hostDepth, raster);
+                    // Simulate DH Pass 1 transparent copy clearing sky alpha to 0 while keeping RGB identical.
+                    try (var alphaStack = stackPush()) {
+                        var skyZeroAlpha = alphaStack.bytes((byte) ((HOST_BACKGROUND >> 16) & 0xFF),
+                                (byte) ((HOST_BACKGROUND >> 8) & 0xFF), (byte) (HOST_BACKGROUND & 0xFF), (byte) 0);
+                        glTextureSubImage2D(hostColor, 0, WIDTH - 1, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, skyZeroAlpha);
+                    }
+                    require(composite.drawTerrain(target, rayColor, reducedDepth, dhNear, hostFar, false, 0, 0, null,
+                                    true, true, null, false, direct)
+                                    && readColor(WIDTH - 1) == RTX && readDepth(WIDTH - 1) == 1f
+                                    && readColor(WIDTH - 3) == RTX && readColor(0) == RTX,
+                            "native sky and DH terrain retain their own depths under DLSS even when DH clears sky alpha");
+                    int dhWeather = composite.weatherHostColor();
+                    require(dhWeather != 0 && readTextureColor(dhWeather, WIDTH - 1) == RTX
+                            && readTextureColor(dhWeather, WIDTH - 3) == RTX,
+                            "DH rain refraction samples the completed composited sky and DH terrain");
                     float[] wetDepth = new float[WIDTH];
                     Arrays.fill(wetDepth, 1f);
                     wetDepth[WIDTH - 3] = (remixFar - remixFar / 600f) / (remixFar - 1f);
@@ -1332,6 +1370,7 @@ final class RenderOwnershipProbe {
                     composite.distantWater(wetMask, CameraInfoParameterizedEXT.builder().forward(0,-0.6f,0.8f)
                             .right(1,0,0).up(0,0.8f,0.6f).build(), 0f, 1f);
                     for (int frame = 0; frame < 12; frame++) {
+                        composite.setNativeRtxSky(frame >= 6);
                         reduced[9] = frame % 2 == 0 ? 1f : (remixFar - remixFar * dhNear / 640f) / (remixFar - dhNear);
                         depths(reducedDepth, reduced);
                         colors(hostColor, host);
@@ -1342,6 +1381,7 @@ final class RenderOwnershipProbe {
                     }
                     composite.distantWater(0, CameraInfoParameterizedEXT.builder().build(), 0f, 0f);
                 } finally {
+                    composite.setNativeRtxSky(false);
                     glDeleteTextures(wetMask);
                 }
                 Arrays.fill(raster, nearHostDepth);
@@ -2745,6 +2785,17 @@ final class RenderOwnershipProbe {
             int sky = readColor(10);
             require(sky != 0 && (sky & 0xff) < 60, "rain refracts visible host sky without exposing the bright dome");
 
+            // Distant DH mountain behind rain (RemixDepth=0.9 > rain z=0.5): composite mode samples
+            // the aerial-perspectived HostColor instead of raw pre-composite Sampler1.
+            glClear(GL_COLOR_BUFFER_BIT);
+            glClearTexImage(inputs[2], 0, GL_RED, GL_FLOAT, new float[] {0.9f});
+            glUniform1i(glGetUniformLocation(program, "HostColorIsComposite"), 1);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            int distantMtn = readColor(10);
+            require(distantMtn != 0 && (distantMtn & 0xff) < 60,
+                    "composite rain refracts aerial-perspectived DH mountain instead of raw Sampler1");
+            glUniform1i(glGetUniformLocation(program, "HostColorIsComposite"), 0);
+
             glClear(GL_COLOR_BUFFER_BIT);
             glClearTexImage(inputs[2], 0, GL_RED, GL_FLOAT, new float[] {0.3f});
             glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -2783,6 +2834,15 @@ final class RenderOwnershipProbe {
         try (var stack = stackPush()) {
             var rgba = stack.malloc(4);
             glReadPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+            return Byte.toUnsignedInt(rgba.get(0)) << 16 | Byte.toUnsignedInt(rgba.get(1)) << 8
+                    | Byte.toUnsignedInt(rgba.get(2));
+        }
+    }
+
+    private static int readTextureColor(int texture, int x) {
+        try (var stack = stackPush()) {
+            var rgba = stack.malloc(4);
+            glGetTextureSubImage(texture, 0, x, 0, 0, 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
             return Byte.toUnsignedInt(rgba.get(0)) << 16 | Byte.toUnsignedInt(rgba.get(1)) << 8
                     | Byte.toUnsignedInt(rgba.get(2));
         }

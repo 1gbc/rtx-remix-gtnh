@@ -1,5 +1,14 @@
 # Gemini → Codex 专项开发交接文档 (`GEMINI_HANDOFF.md`)
 
+## 2026-12-20 · 天体顶点、雨天阴云归属、DH 远山雨滴条纹与 DH 夜空修复（`gemini/upstream-sky-full-parity`）
+
+- **承接 Codex 独立复核并补齐后续发现的两项 DH 实机问题**：
+  1. **月旁红蓝三角（`SkyCelestials.java`）**：改用 `HardcodedVertex.writeTo` 写入完整 64 字节 ABI 记录并在 `flip()` 前校验总字节数，重建材质前先清零旧句柄。
+  2. **雨天阴云贴图跨场景崩溃（`OvercastDome.java`、`RemixSession.java`）**：改由 `scene.textures()` 加载/销毁 `overcast_thunderstorm_bc6u.dds`，由 `resetSkyLightState()` 在场景释放天空灯光引用后统一关闭。
+  3. **雨滴折射取样与 DH 远山黑白竖条纹（`TerrainComposite.java`、`RemixWeather.java`、`rain_refraction.fsh`）**：仅在 `weather.hasPendingDraws()` 时调用降水绘制；原生天空下按需复制最终合成画面到 `rasterColor` 并置 `HostColorIsComposite=true`，使雨滴在开阔天空与经过大气透视的 DH 远山/远景像素上均采样最终合成颜色，同时保留回退路径离线快照契约（DH 小雨远山黑条纹 `393 → 0`）。
+  4. **DH 开启夜空回退到宿主天空（`DirectFrameProof.java`、`TerrainComposite.java`）**：实机 GPU 读回证实 DH Pass 1 透明复制将天空像素帧缓冲 alpha 从 `255` 清为 `0`（RGB 不变），将帧缓冲变更检测改为仅比较可见 `.rgb` 通道，恢复 DH 开启下 `DirectFrameProof` 整帧通过（`proof=[rej=0,grp=3600]`）与 3D 月亮/星空/夜云一致性。
+- **验证与发布包**：`319/319` JVM 单测、`RenderOwnershipProbe`（含手部/DH 远山远水/DH 清零 alpha/合成雨滴折射新断言）、`NightCutoutProbe`（`224/224`），以及自定义预设下 DH 开启与关闭两轮 11 场景 RTX 5070 实机全项通过。干净发布包：`rtxremixgtnh-0.1.0-alpha.1-20261220-6.jar`（`1,135,886` bytes，零 QA 类，SHA-256 `28649A6E054285B0CBD18F10D2612445E944311E68987090303F44F60874D6CE`）。后续仍建议在大型玩家基地与第三方模组维度继续观察。
+
 ## 2026-12-20 · 上游 1.21.1 全量天空、光照、动态配置层与 2555bbc3 对齐（`gemini/upstream-sky-full-parity`）
 
 - **目标**：整合 Runtime `2555bbc3`（C API `0.19.0`）基础与上游 1.21.1（`bf4d8711`）完整天空/光照/配置层体系，彻底对齐太阳/天空 1:1 光比、日月双平行光、3D 太阳/8 相月亮/星空光追网格、雨天 HDR 阴天穹顶、原生 RTX 天空输出及 `dawn/day/dusk/night/rain/thunder/cave/biome` 配置层。

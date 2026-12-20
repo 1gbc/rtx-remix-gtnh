@@ -192,11 +192,11 @@ final class RemixWeather implements AutoCloseable {
     }
 
     void draw(CompositeDepthFrame.Target current, int color, int depth, int hostDepth, int hostColor) {
-        draw(current, color, depth, hostDepth, hostColor, false);
+        draw(current, color, depth, hostDepth, hostColor, false, false);
     }
 
     void draw(CompositeDepthFrame.Target current, int color, int depth, int hostDepth, int hostColor,
-            boolean checkRemixAlpha) {
+            boolean checkRemixAlpha, boolean hostColorIsComposite) {
         if (batches.isEmpty() || !target.equals(current)) return;
         int previousProgram = glGetInteger(GL_CURRENT_PROGRAM);
         int previousVao = glGetInteger(GL_VERTEX_ARRAY_BINDING);
@@ -238,6 +238,8 @@ final class RemixWeather implements AutoCloseable {
                 glProgramUniform1i(id, program.hasHostDepth, hostDepth != 0 ? 1 : 0);
                 glProgramUniform1i(id, program.hasLightmap, lightmap != 0 ? 1 : 0);
                 glProgramUniform1i(id, program.hasHostColor, hostColor != 0 && hostDepth != 0 ? 1 : 0);
+                glProgramUniform1i(id, program.hostColorIsComposite,
+                        hostColorIsComposite && hostColor != 0 && hostDepth != 0 ? 1 : 0);
                 glProgramUniform1i(id, program.snow, batch.snow() ? 1 : 0);
                 glBindTextureUnit(0, batch.texture());
                 if (batch.data() == null) drawInstanced(batch, program, instancedLayout);
@@ -434,7 +436,7 @@ final class RemixWeather implements AutoCloseable {
     @Lwjgl3Aware
     private static final class Program {
         final int id, model, projection, framebufferSize, hasRemix, hasHostDepth, hasLightmap, snow;
-        final int weather0, weather1, weather2, weather3, hasHostColor, checkRemixAlpha;
+        final int weather0, weather1, weather2, weather3, hasHostColor, hostColorIsComposite, checkRemixAlpha;
 
         Program(String vertex, String fragment) {
             id = GlProgram.graphics(vertex, fragment);
@@ -446,6 +448,7 @@ final class RemixWeather implements AutoCloseable {
             hasHostDepth = uniform("HasHostDepth");
             hasLightmap = uniform("HasLightmap");
             hasHostColor = uniform("HasHostColor");
+            hostColorIsComposite = uniform("HostColorIsComposite");
             snow = uniform("Snow");
             weather0 = uniform("WeatherParams0");
             weather1 = uniform("WeatherParams1");

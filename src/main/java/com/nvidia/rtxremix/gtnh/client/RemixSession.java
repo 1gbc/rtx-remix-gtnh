@@ -452,7 +452,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 ? new TessellatorColorHandoff() : null;
         cloudShadows = new CloudShadows(scene);
         skyCelestials = new SkyCelestials(api);
-        overcastDome = new OvercastDome(api, gameDirectory);
+        overcastDome = new OvercastDome(scene.textures(), gameDirectory);
         profileDriver = new UpstreamProfileDriver(api, gameDirectory);
     }
 
@@ -1122,8 +1122,11 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         // A pending distant section must not switch the full-screen water overlay back on.
         underwaterComposited = UnderwaterLook.ownsOverlay(underwaterLook.active(), previewDepth, terrainSections,
                 composite.matchedTerrain(), primaryTerrainCovered, partialTerrainVisible);
-        weather.draw(target, interop.getTexture(), interop.getDepthTexture(),
-                composite.weatherWorldDepth(), composite.weatherHostColor(), checkNativeAlpha);
+        if (weather.hasPendingDraws()) {
+            weather.draw(target, interop.getTexture(), interop.getDepthTexture(),
+                    composite.weatherWorldDepth(), composite.weatherHostColor(), checkNativeAlpha,
+                    composite.weatherColorIsComposite());
+        }
         if (godforge != null) godforge.drawDeferredOverlays();
         if (deferred != null) {
             if (deferred.hostDepthOnly() && deferred.hostDrawCaptured()) translucentDepthOnlyFrames++;
@@ -2360,7 +2363,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         sunLightActive = false;
         moonLightActive = false;
         overcastDomeActive = false;
-        overcastDome.resetLightState();
+        // RendererScene has released all sky light references before calling this hook.
+        overcastDome.close();
         uploadedDomeDay = null;
         atmosphereSunY = Float.NaN;
         pendingAtmosphereSunY = Float.NaN;
@@ -2703,7 +2707,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 () -> { if (leafMask != null) leafMask.close(); },
                 distantScene::reset, () -> { if (distantWaterMask != null) distantWaterMask.close(); },
                 () -> { if (atmosphere != null) atmosphere.close(); },
-                skyCelestials::close, overcastDome::close, profileDriver::close,
+                skyCelestials::close, profileDriver::close,
                 weather::close, underwaterLook::close, () -> { if (weatherLook != null) weatherLook.restore(); },
                 composite::close, interop::destroy,
                 // Offscreen runtime shutdown can block; its hidden window follows the process lifetime.

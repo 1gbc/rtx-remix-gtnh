@@ -12,6 +12,7 @@ import java.util.Set;
 public final class FakeRendererScene {
     public final RendererScene scene;
     public final Set<Long> liveMeshes = new LinkedHashSet<>();
+    public final Set<Long> liveTextures = new LinkedHashSet<>();
     public final Map<Long, Long> activeInstances = new LinkedHashMap<>(); // instanceHandle -> meshHandle
     public int createMeshCalls;
     public int destroyMeshCalls;
@@ -21,11 +22,13 @@ public final class FakeRendererScene {
     public boolean failNextCreateMesh;
     public boolean failNextAddOrUpdate;
     private long nextMaterial = 1;
+    private long nextTexture = 500;
     private long nextMesh = 100;
     private long nextInstance = 1000;
 
     public FakeRendererScene(boolean retainedTerrain) {
-        var materials = new RemixMaterialStore(info -> nextMaterial++, handle -> {});
+        var textures = new RemixTextureStore(info -> createTexture(), path -> createTexture(), liveTextures::remove);
+        var materials = new RemixMaterialStore(info -> nextMaterial++, handle -> {}, textures);
         var backend = new RemixMeshStore.Backend() {
             @Override
             public long create(MeshInfo description) {
@@ -79,6 +82,12 @@ public final class FakeRendererScene {
         var terrainLights = new RemixLightStore(materials.textures(), 1L << 59, info -> 1L, handle -> {}, handle -> {});
         var skyLights = new RemixLightStore(materials.textures(), 1L << 60, info -> 1L, handle -> {}, handle -> {});
         this.scene = new RendererScene(materials, backend, retainedTerrain, terrainLights, skyLights, patch -> {});
+    }
+
+    private long createTexture() {
+        long handle = nextTexture++;
+        liveTextures.add(handle);
+        return handle;
     }
 
     public void presentAndRelease() {

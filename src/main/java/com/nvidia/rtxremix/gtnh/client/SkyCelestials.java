@@ -144,6 +144,7 @@ final class SkyCelestials implements AutoCloseable {
         destroyMesh(sunMesh);
         sunMesh = 0;
         destroyMaterial(sunMaterial);
+        sunMaterial = 0;
         sunMaterial = api.createMaterial(createCelestialMaterialInfo(sunTexture, SUN_RADIANCE, opacity));
         sunMesh = createQuadMesh(sunMaterial, 0f, 0f, 1f, 1f);
         lastSunOpacity = opacity;
@@ -156,6 +157,7 @@ final class SkyCelestials implements AutoCloseable {
             moonMeshes[i] = 0;
         }
         destroyMaterial(moonMaterial);
+        moonMaterial = 0;
         moonMaterial = api.createMaterial(createCelestialMaterialInfo(moonTexture, MOON_RADIANCE, opacity));
         for (int phase = 0; phase < moonMeshes.length; phase++) {
             int col = phase % 4;
@@ -171,6 +173,7 @@ final class SkyCelestials implements AutoCloseable {
         destroyMesh(starMesh);
         starMesh = 0;
         destroyMaterial(starMaterial);
+        starMaterial = 0;
         starMaterial = api.createMaterial(createStarMaterialInfo(opacity));
         starMesh = createStarMesh(starMaterial, starPositions);
         lastStarOpacity = opacity;
@@ -247,11 +250,7 @@ final class SkyCelestials implements AutoCloseable {
         try {
             vertices.order(ByteOrder.nativeOrder());
             indices.order(ByteOrder.nativeOrder());
-            putVertex(vertices, -1f, -1f, 0f, 0f, 0f, -1f, minU, maxV, 0xFFFFFFFF);
-            putVertex(vertices, 1f, -1f, 0f, 0f, 0f, -1f, maxU, maxV, 0xFFFFFFFF);
-            putVertex(vertices, 1f, 1f, 0f, 0f, 0f, -1f, maxU, minV, 0xFFFFFFFF);
-            putVertex(vertices, -1f, 1f, 0f, 0f, 0f, -1f, minU, minV, 0xFFFFFFFF);
-            vertices.flip();
+            writeQuadVertices(vertices, minU, minV, maxU, maxV);
             indices.putInt(0).putInt(1).putInt(2).putInt(0).putInt(2).putInt(3).flip();
 
             var surface = new MeshInfoSurfaceTriangles();
@@ -279,11 +278,7 @@ final class SkyCelestials implements AutoCloseable {
         try {
             vertices.order(ByteOrder.nativeOrder());
             indices.order(ByteOrder.nativeOrder());
-            for (int v = 0; v < vertexCount; v++) {
-                int p = v * 3;
-                putVertex(vertices, positions[p], positions[p + 1], positions[p + 2], 0f, 0f, 0f, 0f, 0f, 0xFFFFFFFF);
-            }
-            vertices.flip();
+            writeStarVertices(vertices, positions);
             for (int q = 0; q < quadCount; q++) {
                 int base = q * 4;
                 indices.putInt(base).putInt(base + 1).putInt(base + 2)
@@ -308,12 +303,33 @@ final class SkyCelestials implements AutoCloseable {
         }
     }
 
-    private static void putVertex(ByteBuffer buf, float x, float y, float z, float nx, float ny, float nz,
-            float u, float v, int color) {
-        buf.putFloat(x).putFloat(y).putFloat(z)
-                .putFloat(nx).putFloat(ny).putFloat(nz)
-                .putFloat(u).putFloat(v)
-                .putInt(color);
+    static void writeQuadVertices(ByteBuffer vertices, float minU, float minV, float maxU, float maxV) {
+        HardcodedVertex.create(-1, -1, 0, 0, 0, -1, minU, maxV, 0xFFFFFFFF).writeTo(vertices);
+        HardcodedVertex.create( 1, -1, 0, 0, 0, -1, maxU, maxV, 0xFFFFFFFF).writeTo(vertices);
+        HardcodedVertex.create( 1,  1, 0, 0, 0, -1, maxU, minV, 0xFFFFFFFF).writeTo(vertices);
+        HardcodedVertex.create(-1,  1, 0, 0, 0, -1, minU, minV, 0xFFFFFFFF).writeTo(vertices);
+        finishVertices(vertices, 4);
+    }
+
+    static void writeStarVertices(ByteBuffer vertices, float[] positions) {
+        if (positions.length == 0 || positions.length % 12 != 0) {
+            throw new IllegalArgumentException("Expected complete star quads");
+        }
+        // Preserve the facade's defaults without allocating three arrays per star corner during fades.
+        var vertex = HardcodedVertex.create(0, 0, 0);
+        for (int p = 0; p < positions.length; p += 3) {
+            System.arraycopy(positions, p, vertex.position, 0, 3);
+            vertex.writeTo(vertices);
+        }
+        finishVertices(vertices, positions.length / 3);
+    }
+
+    private static void finishVertices(ByteBuffer vertices, int count) {
+        // JNI reads count complete remixapi_HardcodedVertex records from the base address.
+        if (vertices.position() != count * HardcodedVertex.STRIDE) {
+            throw new IllegalStateException("Incomplete celestial vertex buffer");
+        }
+        vertices.flip();
     }
 
     /** Generates Minecraft's canonical 1,500-star sphere matching {@code RenderGlobal.renderStars()}. */

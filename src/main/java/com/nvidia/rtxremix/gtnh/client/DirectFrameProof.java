@@ -44,8 +44,10 @@ final class DirectFrameProof implements AutoCloseable {
                 if (!compareHost) return false;
                 vec4 hostColor = compareBeforeHand ? texelFetch(beforeHandColor, pixel, 0)
                         : texelFetch(rasterColor, pixel, 0);
+                // Compare visible RGB channels only: Minecraft's swapchain never displays framebuffer
+                // alpha, while DH Pass 1 transparent copies can clear alpha to 0 on untouched sky pixels.
                 return texelFetch(rasterDepth, pixel, 0).r != texelFetch(terrainDepth, pixel, 0).r
-                        || any(notEqual(hostColor, texelFetch(terrainColor, pixel, 0)));
+                        || any(notEqual(hostColor.rgb, texelFetch(terrainColor, pixel, 0).rgb));
             }
 
             void main() {
