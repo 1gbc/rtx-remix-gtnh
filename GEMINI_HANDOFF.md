@@ -645,3 +645,7 @@ Codex 在 codex/dh-recovery 上完成多对象与低分辨率提前接管，尚�
 ## 2026-12-20 · Gemini 独立复核与夜间樱花树冠黑影修复 (`gemini/fix-night-canopy-shadows`)
 
 基于 `dcd2344`（保留 `a00da12a` 配对）。复核验证了用户在 Test 实测到的 DLSS 夜间樱花树冠黑影回归：`b51f609` 的 `layeredCutout` 以 `max(r,g)-b` 与 `v.b >= max(v.r,v.g)` 选择混色和 `dome`，在 `skyMissTiles` 32×32 主射线邻域内将受光粉樱花/紫粉叶片（`B >= R > G`）及近中性灰表面本身当作 `dome`，并混向 16 像素内的暗枝/背阴像素造成整块瓦片变黑；同时核查出 `coveredLodStart` 缺少 `discardTerrainPreview` 与 `keepLods && useLod` 门控复位。现已用 `skyDomeWeight`（要求 `B > G > R` 且 `G` 处于 `R..B` 中段及最小蓝色占比）同时约束目标与 `dome` 采样，并把 `coveredStart` 改为与 `distantStart` 对称的 Java 字段。299 项 JVM 单测、新增离屏樱花/冷灰断言、224 项 `NightCutoutProbe` 及隔离实机双场景 A/B 全部通过，请 Codex 交叉复核极浅夜云边缘与真实受光青蓝材质（如银树叶/海晶石）紧贴夜空时的边界。
+
+## Codex 交叉审查待办（codex/early-scene-coverage）
+
+请对照 UPSTREAM_MAPPING.md 的 Pass 0 扩展条目，重点审查不同部件数量复用、双箱另一半替换、Angelica 批次归属和 GT MTEHatch 派生类是否存在绕过 IMTERenderer 的额外绘制。新增范围默认关闭。本轮未编译或测试，尚无审查结论。

@@ -11,8 +11,14 @@ final class BasicMachinePass {
     private static final String BASE = "gregtech.api.metatileentity.BaseMetaTileEntity";
     private static final String BASIC = "gregtech.api.metatileentity.implementations.MTEBasicMachine";
     private static final String DISPATCHER = "gregtech.common.render.BaseMetaTileEntityRenderer";
+    private final boolean allowHatches;
+    private Class<?> hatch;
     private Method metaTile;
     private Class<?> customRenderer, basicMachine;
+
+    BasicMachinePass(boolean allowHatches) {
+        this.allowHatches = allowHatches;
+    }
 
     boolean terrainOnly(World world, Object tile) {
         if (!(tile instanceof TileEntity te) || !BASE.equals(te.getClass().getName()) || te.isInvalid()
@@ -28,7 +34,14 @@ final class BasicMachinePass {
             Object machine = metaTile.invoke(te);
             // GT dispatches renderTESR solely through IMTERenderer. Running overlays and
             // lit faces of basic machines belong to the current verified terrain generation.
-            return basicMachine.isInstance(machine) && !customRenderer.isInstance(machine);
+            if (machine == null || customRenderer.isInstance(machine)) return false;
+            if (basicMachine.isInstance(machine)) return true;
+            if (!allowHatches) return false;
+            if (hatch == null) {
+                hatch = Class.forName("gregtech.api.metatileentity.implementations.MTEHatch", false,
+                        te.getClass().getClassLoader());
+            }
+            return hatch.isInstance(machine);
         } catch (ReflectiveOperationException | LinkageError unavailable) {
             return false;
         }

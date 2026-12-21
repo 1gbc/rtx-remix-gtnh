@@ -6,14 +6,25 @@ import com.nvidia.rtxremix.core.EntitySurface;
 import com.nvidia.rtxremix.core.SceneCamera;
 import com.nvidia.rtxremix.gtnh.mixin.AbstractTextureAccessor;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.model.ModelBase;
 import net.minecraft.client.model.ModelChest;
+import net.minecraft.client.model.ModelChicken;
 import net.minecraft.client.model.ModelCow;
+import net.minecraft.client.model.ModelLargeChest;
 import net.minecraft.client.model.ModelPig;
 import net.minecraft.client.model.ModelQuadruped;
 import net.minecraft.client.model.ModelRenderer;
+import net.minecraft.client.model.ModelSheep2;
+import net.minecraft.client.renderer.entity.RenderChicken;
+import net.minecraft.client.renderer.entity.RenderManager;
+import net.minecraft.client.renderer.entity.RenderSheep;
+import net.minecraft.client.renderer.tileentity.TileEntityChestRenderer;
+import net.minecraft.client.renderer.tileentity.TileEntityRendererDispatcher;
 import net.minecraft.entity.passive.EntityAnimal;
+import net.minecraft.entity.passive.EntityChicken;
 import net.minecraft.entity.passive.EntityCow;
 import net.minecraft.entity.passive.EntityPig;
+import net.minecraft.entity.passive.EntitySheep;
 import net.minecraft.init.Blocks;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.tileentity.TileEntityChest;
@@ -33,50 +44,77 @@ final class EarlyEntityProbe {
     private static final float SCALE = 1f / 16;
     private static final float EPSILON = 0.001f;
     private static final int LIMIT = 128;
+    private static final boolean EXTENDED = Boolean.getBoolean("rtxremix.gtnh.pass0ExtendedOwners");
 
     private static final class Batch {
         final ResourceLocation texture;
         final VerifiedEntityLayer layer = new VerifiedEntityLayer();
-        final ModelQuadruped model;
+        final ModelBase model;
         final ModelRenderer[] parts;
         int count, armed, id;
 
-        Batch(String path, ModelQuadruped model) {
+        Batch(String path, ModelBase model, ModelRenderer... parts) {
             texture = new ResourceLocation("textures/entity/" + path + ".png");
             this.model = model;
-            parts = model == null ? null : new ModelRenderer[] {
-                    model.head, model.body, model.leg1, model.leg2, model.leg3, model.leg4};
+            this.parts = parts;
+        }
+
+        static Batch quadruped(String path, ModelQuadruped m) {
+            return new Batch(path, m, m.head, m.body, m.leg1, m.leg2, m.leg3, m.leg4);
+        }
+
+        static Batch chicken(ModelChicken m) {
+            return new Batch("chicken", m, m.head, m.bill, m.chin, m.body,
+                    m.rightLeg, m.leftLeg, m.rightWing, m.leftWing);
         }
     }
 
     private static final class Entry {
         final Matrix4f root = new Matrix4f();
-        final Matrix4f[] poses = new Matrix4f[6];
-        final CapturedEntityGeometry[] meshes = new CapturedEntityGeometry[6];
+        Matrix4f[] poses = new Matrix4f[0];
+        CapturedEntityGeometry[] meshes = new CapturedEntityGeometry[0];
+        ModelChest chest;
+        TileEntityChest partner;
         Batch batch;
         int draws, matches;
         boolean material, armed;
         float lid;
-        Entry() {
+        void prepare(Batch batch) {
+            this.batch = batch;
+            chest = null;
+            partner = null;
+            int size = batch.model == null ? 3 : batch.parts.length;
+            if (meshes.length >= size) return;
+            poses = new Matrix4f[size];
+            meshes = new CapturedEntityGeometry[size];
             for (int i = 0; i < poses.length; i++) poses[i] = new Matrix4f();
         }
     }
 
-    private final Batch pigs = new Batch("pig/pig", new ModelPig());
-    private final Batch cows = new Batch("cow/cow", new ModelCow());
+    private final Batch pigs = Batch.quadruped("pig/pig", new ModelPig());
+    private final Batch cows = Batch.quadruped("cow/cow", new ModelCow());
     private final Batch normal = new Batch("chest/normal", null);
     private final Batch trapped = new Batch("chest/trapped", null);
     private final Batch ender = new Batch("chest/ender", null);
-    private final Batch[] batches = {pigs, cows, normal, trapped, ender};
+    private final Batch sheep = EXTENDED ? Batch.quadruped("sheep/sheep", new ModelSheep2()) : null;
+    private final Batch chickens = EXTENDED ? Batch.chicken(new ModelChicken()) : null;
+    private final Batch largeNormal = new Batch("chest/normal_double", null);
+    private final Batch largeTrapped = new Batch("chest/trapped_double", null);
+    private final Batch[] batches = EXTENDED
+            ? new Batch[] {pigs, cows, normal, trapped, ender, sheep, chickens, largeNormal, largeTrapped}
+            : new Batch[] {pigs, cows, normal, trapped, ender};
+    private final ModelChest largeBox = EXTENDED ? new ModelLargeChest() : null;
     private final ModelChest box = new ModelChest();
     private final ArrayList<Entry> pool = new ArrayList<>();
     private final IdentityHashMap<Object, Entry> owners = new IdentityHashMap<>();
     private final IdentityHashMap<Object, Batch> verified = new IdentityHashMap<>();
+    private final IdentityHashMap<TileEntityChest, TileEntityChest> verifiedPartners = new IdentityHashMap<>();
+    private final IdentityHashMap<TileEntityChest, Boolean> halves = new IdentityHashMap<>();
     private final IdentityHashMap<Object, Boolean> listed = new IdentityHashMap<>();
     private final BasicMachinePass machines = RemixClient.booleanProperty("rtxremix.gtnh.pass0BasicMachines", true)
-            ? new BasicMachinePass() : null;
+            ? new BasicMachinePass(EXTENDED) : null;
     private boolean machineScene, complete;
-    private int animals, boxes, frames, dispatched, unresolved;
+    private int animals, expectedParts, boxes, frames, dispatched, unresolved;
     private final Samples animalSamples = new Samples(), chestSamples = new Samples();
 
     boolean separateAnimal(Object owner) {
@@ -141,10 +179,13 @@ final class EarlyEntityProbe {
     void unresolved(Object tile) { if (owners.containsKey(tile)) unresolved++; }
 
     void reset() {
+        // Pooled entries outlive the world. Only the verification map may retain a partner between frames.
+        for (Entry entry : owners.values()) entry.partner = null;
         owners.clear();
         listed.clear();
+        halves.clear();
         complete = machineScene = false;
-        animals = boxes = 0;
+        animals = expectedParts = boxes = 0;
         for (Batch b : batches) {
             b.count = b.armed = 0;
             b.layer.beginFrame();
@@ -155,7 +196,7 @@ final class EarlyEntityProbe {
         int index = owners.size();
         if (index == pool.size()) pool.add(new Entry());
         Entry e = pool.get(index);
-        e.batch = b;
+        e.prepare(b);
         e.material = true;
         e.armed = false;
         e.draws = e.matches = 0;
@@ -168,6 +209,19 @@ final class EarlyEntityProbe {
         return e;
     }
 
+    private static boolean vanillaRenderer(EntityAnimal animal, Class<?> type) {
+        var renderer = RenderManager.instance.getEntityRenderObject(animal);
+        return renderer != null && renderer.getClass() == type;
+    }
+
+    // RenderChicken.handleRotationFloat supplies the wing angle instead of age.
+    private static float animationTime(EntityAnimal animal, float tick) {
+        if (!(animal instanceof EntityChicken c)) return animal.ticksExisted + tick;
+        float phase = c.field_70888_h + (c.field_70886_e - c.field_70888_h) * tick;
+        float amplitude = c.field_70884_g + (c.destPos - c.field_70884_g) * tick;
+        return (MathHelper.sin(phase) + 1) * amplitude;
+    }
+
     void capture(World world, Object viewer, SceneCamera camera, float tick, WorldEntityCapture cache) {
         var renderer = CeleritasWorldRenderer.getInstanceOrNull();
         if (renderer == null || world.loadedEntityList.size() - 1 > LIMIT || world.loadedTileEntityList.size() > LIMIT) return;
@@ -176,9 +230,14 @@ final class EarlyEntityProbe {
             Batch batch;
             if (owner.getClass() == EntityPig.class && !((EntityPig) owner).getSaddled()) batch = pigs;
             else if (owner.getClass() == EntityCow.class) batch = cows;
+            else if (EXTENDED && owner.getClass() == EntitySheep.class && ((EntitySheep) owner).getSheared()
+                    && vanillaRenderer((EntitySheep) owner, RenderSheep.class)) batch = sheep;
+            else if (EXTENDED && owner.getClass() == EntityChicken.class
+                    && vanillaRenderer((EntityChicken) owner, RenderChicken.class)) batch = chickens;
             else return;
             EntityAnimal p = (EntityAnimal) owner;
-            if (p.isChild() || p.isRiding() || p.riddenByEntity != null || p.isInvisible() || p.isDead
+            if (p.isChild() || p.getLeashed() || p.getArrowCountInEntity() != 0 || p.isRiding()
+                    || p.riddenByEntity != null || p.isInvisible() || p.isDead
                     || p.deathTime != 0 || p.hasCustomNameTag() || p.hurtTime != 0 || p.isBurning()
                     || !p.getActivePotionEffects().isEmpty() || p.ticksExisted == 0 || p.worldObj != world
                     || !p.isInRangeToRender3d(camera.renderX(), camera.renderY(), camera.renderZ())
@@ -187,12 +246,16 @@ final class EarlyEntityProbe {
             animals++;
             var model = batch.model;
             var parts = batch.parts;
+            expectedParts += parts.length;
             float body = yaw(p.prevRenderYawOffset, p.renderYawOffset, tick);
             float head = yaw(p.prevRotationYawHead, p.rotationYawHead, tick);
             float swing = p.limbSwing - p.limbSwingAmount * (1 - tick);
             float amount = p.prevLimbSwingAmount + (p.limbSwingAmount - p.prevLimbSwingAmount) * tick;
             float pitch = p.prevRotationPitch + (p.rotationPitch - p.prevRotationPitch) * tick;
-            model.setRotationAngles(swing, Math.min(1, amount), p.ticksExisted + tick, head - body, pitch, SCALE, p);
+            amount = Math.min(1, amount);
+            model.isChild = false;
+            model.setLivingAnimations(p, swing, amount, tick);
+            model.setRotationAngles(swing, amount, animationTime(p, tick), head - body, pitch, SCALE, p);
             var root = e.root.translation(
                     (float) (p.lastTickPosX + (p.posX - p.lastTickPosX) * tick - camera.originX()),
                     (float) (p.lastTickPosY + (p.posY - p.lastTickPosY) * tick),
@@ -214,10 +277,20 @@ final class EarlyEntityProbe {
             float lid;
             if (owner.getClass() == TileEntityChest.class) {
                 TileEntityChest c = (TileEntityChest) owner;
-                if (!c.adjacentChestChecked || c.adjacentChestXNeg != null || c.adjacentChestXPos != null
-                        || c.adjacentChestZNeg != null || c.adjacentChestZPos != null) return;
-                if (c.getBlockType() == Blocks.chest) batch = normal;
-                else if (c.getBlockType() == Blocks.trapped_chest) batch = trapped;
+                if (!c.adjacentChestChecked) return;
+                int neighbors = neighborCount(c);
+                if (neighbors != 0) {
+                    if (!EXTENDED || neighbors != 1 || !validDoubleChest(c, world)) return;
+                    // Only the negative-axis owner draws. Match both halves by identity in either list order.
+                    boolean secondary = c.adjacentChestXNeg != null || c.adjacentChestZNeg != null;
+                    TileEntityChest key = secondary ? c : positiveHalf(c);
+                    Boolean previous = halves.remove(key);
+                    if (previous == null) halves.put(key, secondary);
+                    else if (previous == secondary) return;
+                    if (secondary) continue;
+                }
+                if (c.getBlockType() == Blocks.chest) batch = neighbors == 0 ? normal : largeNormal;
+                else if (c.getBlockType() == Blocks.trapped_chest) batch = neighbors == 0 ? trapped : largeTrapped;
                 else return;
                 lid = lidRotation(c.prevLidAngle, c.lidAngle, tick);
             } else if (owner.getClass() == TileEntityEnderChest.class) {
@@ -241,18 +314,49 @@ final class EarlyEntityProbe {
             if (facing < 2 || facing > 5) return;
             int angle = switch (facing) { case 2 -> 180; case 3 -> 0; case 4 -> 90; default -> -90; };
             e.root.translation(c.xCoord - camera.originX() + 0.5f, c.yCoord + 0.5f, c.zCoord - camera.originZ() + 0.5f)
-                    .scale(1, -1, -1).rotateY((float) Math.toRadians(angle)).translate(-0.5f, -0.5f, -0.5f);
-            e.meshes[0] = cache.modelGeometry(box.chestBelow, SCALE);
-            e.meshes[1] = cache.modelGeometry(box.chestLid, SCALE);
-            e.meshes[2] = cache.modelGeometry(box.chestKnob, SCALE);
+                    .scale(1, -1, -1);
+            boolean large = batch == largeNormal || batch == largeTrapped;
+            if (large && facing == 2) e.root.translate(1, 0, 0);
+            if (large && facing == 5) e.root.translate(0, 0, -1);
+            e.root.rotateY((float) Math.toRadians(angle)).translate(-0.5f, -0.5f, -0.5f);
+            e.chest = large ? largeBox : box;
+            if (large) e.partner = positiveHalf((TileEntityChest) owner);
+            e.meshes[0] = cache.modelGeometry(e.chest.chestBelow, SCALE);
+            e.meshes[1] = cache.modelGeometry(e.chest.chestLid, SCALE);
+            e.meshes[2] = cache.modelGeometry(e.chest.chestKnob, SCALE);
         }
-        complete = owners.size() == animals + boxes && (machineScene || !owners.isEmpty());
+        complete = halves.isEmpty() && owners.size() == animals + boxes && (machineScene || !owners.isEmpty());
+    }
+
+    private static int neighborCount(TileEntityChest c) {
+        return (c.adjacentChestXNeg == null ? 0 : 1) + (c.adjacentChestXPos == null ? 0 : 1)
+                + (c.adjacentChestZNeg == null ? 0 : 1) + (c.adjacentChestZPos == null ? 0 : 1);
+    }
+
+    private static boolean validDoubleChest(TileEntityChest c, World world) {
+        var renderer = TileEntityRendererDispatcher.instance.getSpecialRenderer(c);
+        if (renderer == null || renderer.getClass() != TileEntityChestRenderer.class) return false;
+        int dx = c.adjacentChestXNeg != null ? -1 : c.adjacentChestXPos != null ? 1 : 0;
+        int dz = c.adjacentChestZNeg != null ? -1 : c.adjacentChestZPos != null ? 1 : 0;
+        TileEntityChest other = dx < 0 ? c.adjacentChestXNeg : dx > 0 ? c.adjacentChestXPos
+                : dz < 0 ? c.adjacentChestZNeg : c.adjacentChestZPos;
+        if (other == null || other.getClass() != TileEntityChest.class || !other.adjacentChestChecked
+                || neighborCount(other) != 1 || c.isInvalid() || other.isInvalid()
+                || c.getWorldObj() != world || other.getWorldObj() != world
+                || world.getTileEntity(c.xCoord, c.yCoord, c.zCoord) != c
+                || world.getTileEntity(c.xCoord + dx, c.yCoord, c.zCoord + dz) != other
+                || other.getBlockType() != c.getBlockType() || other.getBlockMetadata() != c.getBlockMetadata()) return false;
+        int facing = c.getBlockMetadata();
+        if (dx != 0) return (facing == 2 || facing == 3)
+                && (dx < 0 ? other.adjacentChestXPos : other.adjacentChestXNeg) == c;
+        return (facing == 4 || facing == 5) && (dz < 0 ? other.adjacentChestZPos : other.adjacentChestZNeg) == c;
     }
 
     boolean stage(WorldEntityCapture entities, ChestScene chests, SceneCamera camera) {
         if (!complete || verified.size() != owners.size()) return false;
         for (var item : owners.entrySet()) {
             var b = item.getValue().batch;
+            if (verifiedPartners.get(item.getKey()) != item.getValue().partner) return false;
             if (verified.get(item.getKey()) != b || !b.layer.ready() || b.id <= 0) return false;
         }
         boolean success = false;
@@ -261,13 +365,13 @@ final class EarlyEntityProbe {
                 var owner = item.getKey();
                 var e = item.getValue();
                 if (e.batch.model != null) {
-                    for (int i = 0; i < e.poses.length; i++) {
+                    for (int i = 0; i < e.batch.parts.length; i++) {
                         if (e.meshes[i] == null || !entities.captureEarlyPart(owner, e.batch.id, e.meshes[i],
                                 e.poses[i], camera)) return false;
                     }
                 } else {
-                    box.chestLid.rotateAngleX = e.lid;
-                    if (!chests.capture((TileEntity) owner, box, e.batch.id, e.root, camera.originX(), camera.originZ())) return false;
+                    e.chest.chestLid.rotateAngleX = e.lid;
+                    if (!chests.capture((TileEntity) owner, e.chest, e.batch.id, e.root, camera.originX(), camera.originZ())) return false;
                 }
             }
             success = true;
@@ -282,16 +386,23 @@ final class EarlyEntityProbe {
 
     boolean machineScene() { return machineScene; }
     boolean published(int entityParts, int chestParts) {
-        return completePublication(animals, boxes, entityParts, chestParts);
+        return completePublication(expectedParts, boxes, entityParts, chestParts);
     }
 
-    static boolean completePublication(int animals, int boxes, int entityParts, int chestParts) {
-        return entityParts == animals * 6 && chestParts == boxes * 3;
+    static boolean completePublication(int expectedParts, int boxes, int entityParts, int chestParts) {
+        return entityParts == expectedParts && chestParts == boxes * 3;
     }
 
     boolean owns(Object owner) { return owners.containsKey(owner); }
     void clearLayers() { for (Batch b : batches) b.layer.approve(false); }
-    void invalidate() { verified.clear(); }
+    void invalidate() {
+        verified.clear();
+        verifiedPartners.clear();
+    }
+
+    private static TileEntityChest positiveHalf(TileEntityChest c) {
+        return c.adjacentChestXPos != null ? c.adjacentChestXPos : c.adjacentChestZPos;
+    }
 
     static float yaw(float previous, float current, float tick) {
         return previous + MathHelper.wrapAngleTo180_float(current - previous) * tick;
@@ -307,7 +418,7 @@ final class EarlyEntityProbe {
         if (e == null || e.batch.model == null) return;
         e.draws++;
         e.material &= id == e.batch.id && !state.blended() && state.alphaReference() == 26;
-        for (int i = 0; i < e.poses.length; i++) {
+        for (int i = 0; i < e.batch.parts.length; i++) {
             if ((e.matches & (1 << i)) == 0 && geometry.equals(e.meshes[i]) && e.poses[i].equals(pose, EPSILON)) {
                 e.matches |= 1 << i;
                 return;
@@ -337,10 +448,14 @@ final class EarlyEntityProbe {
         for (var item : owners.entrySet()) {
             Entry e = item.getValue();
             boolean animal = e.batch.model != null;
-            boolean exact = animal ? e.draws == 6 && e.matches == 63 : e.draws == 1 && e.matches == 1;
+            int parts = e.batch.parts.length;
+            boolean exact = animal ? e.draws == parts && e.matches == (1 << parts) - 1
+                    : e.draws == 1 && e.matches == 1;
             (animal ? animalSamples : chestSamples).record(true, e.draws, exact, e.batch.id > 0, e.material);
-            if (exact && e.material && e.batch.id > 0) verified.put(item.getKey(), e.batch);
-            else valid = false;
+            if (exact && e.material && e.batch.id > 0) {
+                verified.put(item.getKey(), e.batch);
+                if (e.partner != null) verifiedPartners.put((TileEntityChest) item.getKey(), e.partner);
+            } else valid = false;
         }
         for (Batch b : batches) b.layer.approve(valid && b.count != 0);
         if (++frames % 120 == 0) {

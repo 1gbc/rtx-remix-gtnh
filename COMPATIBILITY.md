@@ -408,3 +408,7 @@ DLSS 地形轮廓处理兼容同帧实体形状附件和延后水面，保留形
 沿用 v0.1.1 配对的 a00da12a，无需替换 DLL 或新增启动参数。实机为独立 GTNH 2.9.0、Angelica 2.2.43、LWJGL3ify 3.0.42、DH preview8、RTX 5070。DH 着色器特征不匹配时不修改投影。冷色暗材质紧邻天空仍可能被误判。原生呈现退出改为先释放 GL 资源，窗口销毁后再关闭 Runtime，运行时的设备对象未完全释放提示仍可见。未验证完整 2.9.3、用户存档或其他显卡。
 
 2026-12-20 用户在 Test 开启 DLSS 仰看夜间樱花树冠时发现大片粉紫叶片被压成黑影。定位为 `layeredCutout` 将 `B >= R > G` 的粉紫受光叶片及近中性灰表面误判为照明穹顶混色。收紧为大气瑞利/夜云青蓝色度锥（`B > G > R`）并同步清理 `coveredLodStart` 生命周期后，隔离实例实测 Biomes O' Plenty `pinkcherry` 与 `jacaranda` 受光树冠黑影像素减少约 98.9%，同时保留午夜双层橡树树冠去蓝边与低闪烁表现。
+
+## 可选的 Pass 0 实体与仓室扩展（未验证）
+
+`-Drtxremix.gtnh.pass0ExtendedOwners=true` 默认关闭，依赖 Angelica 与 pass0Entities。增加成年鸡、剪毛成年羊、普通双箱和陷阱双箱。带羊毛、幼体、自定义鸡羊或双箱渲染器、双箱配对不完整时保留原路径。牵绳和身上带箭的动物在基础路径也回退。启用 pass0BasicMachines 时，扩展允许无 IMTERenderer 的 GT MTEHatch 派生类复用地形。128 个候选限制、透明层和 DH 原有条件不变。

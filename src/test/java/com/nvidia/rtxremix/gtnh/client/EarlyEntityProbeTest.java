@@ -20,15 +20,19 @@ class EarlyEntityProbeTest {
 
     @Test
     void directOutputRequiresEveryPartAndNoUnexpectedParts() {
-        assertTrue(EarlyEntityProbe.completePublication(3, 2, 18, 6));
-        assertFalse(EarlyEntityProbe.completePublication(3, 2, 17, 7));
-        assertFalse(EarlyEntityProbe.completePublication(3, 2, 18, 3));
-        assertTrue(EarlyEntityProbe.completePublication(1, 0, 6, 0));
+        // Six-part quadruped, eight-part chicken and one three-part double chest.
+        assertTrue(EarlyEntityProbe.completePublication(14, 1, 14, 3));
+        assertFalse(EarlyEntityProbe.completePublication(14, 1, 12, 3));
+        assertFalse(EarlyEntityProbe.completePublication(14, 1, 14, 6));
+        assertTrue(EarlyEntityProbe.completePublication(18, 2, 18, 6));
+        assertFalse(EarlyEntityProbe.completePublication(18, 2, 17, 7));
+        assertFalse(EarlyEntityProbe.completePublication(18, 2, 18, 3));
+        assertTrue(EarlyEntityProbe.completePublication(6, 0, 6, 0));
         assertTrue(EarlyEntityProbe.completePublication(0, 1, 0, 3));
-        assertTrue(EarlyEntityProbe.completePublication(1, 1, 6, 3));
-        assertFalse(EarlyEntityProbe.completePublication(1, 1, 5, 3));
-        assertFalse(EarlyEntityProbe.completePublication(1, 1, 6, 2));
-        assertFalse(EarlyEntityProbe.completePublication(1, 0, 6, 1));
+        assertTrue(EarlyEntityProbe.completePublication(6, 1, 6, 3));
+        assertFalse(EarlyEntityProbe.completePublication(6, 1, 5, 3));
+        assertFalse(EarlyEntityProbe.completePublication(6, 1, 6, 2));
+        assertFalse(EarlyEntityProbe.completePublication(6, 0, 6, 1));
         assertFalse(EarlyEntityProbe.completePublication(0, 1, 1, 3));
     }
 
