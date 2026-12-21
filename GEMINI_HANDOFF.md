@@ -649,3 +649,14 @@ Codex 在 codex/dh-recovery 上完成多对象与低分辨率提前接管，尚�
 ## Codex 交叉审查待办（codex/early-scene-coverage）
 
 请对照 UPSTREAM_MAPPING.md 的 Pass 0 扩展条目，重点审查不同部件数量复用、双箱另一半替换、Angelica 批次归属和 GT MTEHatch 派生类是否存在绕过 IMTERenderer 的额外绘制。新增范围默认关闭。本轮未编译或测试，尚无审查结论。
+
+## Codex 的覆盖与回退复核（2026-12-21）
+
+本轮分支 `codex/coverage-overdraw` 以 `342ec817d7e78865818e424d771c3e3babfb9fcf` 为基线。代码路径和上游定位见 UPSTREAM_MAPPING.md 末尾，数字和限制见 BENCHMARKS.md。普通 Pass 0 仍默认开启，扩展模型和舱室仍需显式开启。
+
+建议交叉审查以下边界，合入前保留独立复核。
+
+1. 核对 Angelica 2.2.43 和 2.2.46 的块实体迭代器是否同时枚举可见区段与全局条目。确认区段整体接受时不会误用单个包围盒裁掉模型。Viewport 的整数重载解释为中心和半长，角点需要六个 double。
+2. 核对 `BlockEntityCandidates` 对出界、未知、区段预建、普通 GT 机器和箱子的分流。复测多方块机器、动态 TESR、自定义渲染距离及跨区段双箱更换半箱。验证同帧加载列表与渲染器列表不一致时不会越过真实 TESR。
+3. 核对 `ChunkManager.opaqueStatus` 不会把带光学资产的区段交给 Pass 0，提交后仍检验所有者、版本、网格和附件。特别检查延迟透明、DH 淡入及未建立条件查询的回退。实际 GPU 写入只在测试包采样，正式包没有新增同步读取。
+4. 保持相同时间、镜头和视距，先记录宿主颜色、深度与条件批次，再比较关闭插帧的帧时间。保留改动前后的原始序列，勿将候选次数直接解释成 GPU 成功数。

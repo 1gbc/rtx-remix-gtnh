@@ -40,6 +40,7 @@ import org.apache.logging.log4j.Logger;
 import org.joml.Matrix4fc;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
@@ -447,13 +448,14 @@ public final class RemixClient {
 
     public static void renderAngelicaOpaqueTerrain(Predicate<TerrainSection.OpaqueCoverage> covered,
             Predicate<TerrainSection.OpaqueCoverage> collectCoverage, Predicate<TerrainSection> withinRange,
-            BooleanSupplier blockEntityDraws, BooleanSupplier emptyTranslucency, Runnable draw) {
+            BooleanSupplier blockEntityDraws, Supplier<Iterator<TileEntity>> blockEntities,
+            BooleanSupplier emptyTranslucency, Runnable draw) {
         if (wantsTerrain() && worldRenderDepth == 1) {
             try {
                 var game = Minecraft.getMinecraft();
                 boolean reloadPending = terrainReload.pending();
                 session.assessAngelicaTerrain(game, covered, collectCoverage, withinRange, blockEntityDraws, reloadPending);
-                if (!reloadPending) session.tryAngelicaPass0(game, emptyTranslucency);
+                if (!reloadPending) session.tryAngelicaPass0(game, emptyTranslucency, blockEntityDraws, blockEntities);
             } catch (RuntimeException | LinkageError error) {
                 fail(error);
             }

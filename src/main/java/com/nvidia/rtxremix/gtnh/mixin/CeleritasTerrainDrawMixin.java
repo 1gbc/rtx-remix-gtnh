@@ -28,7 +28,8 @@ public abstract class CeleritasTerrainDrawMixin {
             return;
         }
         if (CeleritasTerrainCoverage.captures(pass)) {
-            var viewport = ((CeleritasWorldRenderer) (Object) this).getLastViewport();
+            var renderer = (CeleritasWorldRenderer) (Object) this;
+            var viewport = renderer.getLastViewport();
             float distance = manager instanceof CeleritasTerrainRange range
                     ? range.remixGtnh$searchDistance() : Float.POSITIVE_INFINITY;
             float interiorDistance = Float.isFinite(distance) ? Math.max(0f, distance - 32f) : Float.POSITIVE_INFINITY;
@@ -54,6 +55,7 @@ public abstract class CeleritasTerrainDrawMixin {
                                 OcclusionCuller.isWithinFrustum(viewport, x, y, z), true, withinInterior);
                     },
                     () -> CeleritasTerrainCoverage.hasBlockEntityDraws(manager),
+                    renderer::blockEntityIterator,
                     () -> CeleritasTerrainCoverage.hasEmptyTranslucentDraw(manager),
                     () -> original.call(manager, matrices, pass, occlusionCamera, camera));
             return;

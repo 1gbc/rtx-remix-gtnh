@@ -412,3 +412,11 @@ DLSS 地形轮廓处理兼容同帧实体形状附件和延后水面，保留形
 ## 可选的 Pass 0 实体与仓室扩展（未验证）
 
 `-Drtxremix.gtnh.pass0ExtendedOwners=true` 默认关闭，依赖 Angelica 与 pass0Entities。增加成年鸡、剪毛成年羊、普通双箱和陷阱双箱。带羊毛、幼体、自定义鸡羊或双箱渲染器、双箱配对不完整时保留原路径。牵绳和身上带箭的动物在基础路径也回退。启用 pass0BasicMachines 时，扩展允许无 IMTERenderer 的 GT MTEHatch 派生类复用地形。128 个候选限制、透明层和 DH 原有条件不变。
+
+## 机器房与混合地形（2026-12-21）
+
+沿用默认的 angelicaPass0Handoff、pass0Entities 和 pass0BasicMachines。用 `-Drtxremix.gtnh.angelicaPass0Handoff=false` 可整体退回后期路径。pass0ExtendedOwners 仍默认关闭。开启后已在隔离 2.9.0 中检查四向普通双箱、输入输出仓和总线、鸡、剪毛羊和羊毛恢复。陷阱双箱、跨区段拆装、额外资源包和其他模组提供的渲染器仍需专测。
+
+128 的方块实体限制约束的是需提前验证的模型。GT 普通机器经世界归属、精确分派器和 IMTERenderer 检验后不占该额度。仍在分派范围内的未知渲染器和 SectionBuiltBlockEntity 保留宿主绘制。动态和无限边界不使用静态视锥排除。无效对象、候选溢出和不完整配对均保守回退。普通实体仍使用原有的全世界检查及数量上限。
+
+降低内部分辨率时，透明地形继续保留宿主深度。原有 DH 低分辨率提前提交限制、水下及自定义天空条件继续生效。2.9.3 的 Angelica 2.2.46、LWJGL3ify 3.1.0、GTNHLib 0.11.58 通过编译和单测，未启动完整 2.9.3 整合包。

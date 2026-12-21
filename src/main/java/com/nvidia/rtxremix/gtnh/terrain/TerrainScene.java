@@ -188,6 +188,10 @@ public final class TerrainScene {
         entityLights.explosion(world, x, y, z, strength);
     }
 
+    public ChunkManager.OpaqueStatus opaqueStatus(int x, int y, int z, Object owner, int buildTime) {
+        return chunks.opaqueStatus(x, y, z, owner, buildTime);
+    }
+
     public boolean coversOpaque(int x, int y, int z, Object owner, int buildTime) {
         return chunks.coversOpaque(x, y, z, owner, buildTime);
     }

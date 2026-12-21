@@ -1,6 +1,9 @@
 package com.nvidia.rtxremix.gtnh.client;
 
+import com.gtnewhorizons.angelica.mixins.interfaces.ITileEntityBoundingBoxCache;
+import com.gtnewhorizons.angelica.rendering.TileEntityRenderBoundsRegistry;
 import com.gtnewhorizons.angelica.rendering.celeritas.CeleritasWorldRenderer;
+import com.gtnewhorizons.angelica.rendering.tesr.SectionBuiltBlockEntity;
 import com.nvidia.rtxremix.core.CapturedEntityGeometry;
 import com.nvidia.rtxremix.core.EntitySurface;
 import com.nvidia.rtxremix.core.SceneCamera;
@@ -19,6 +22,7 @@ import net.minecraft.client.renderer.entity.RenderChicken;
 import net.minecraft.client.renderer.entity.RenderManager;
 import net.minecraft.client.renderer.entity.RenderSheep;
 import net.minecraft.client.renderer.tileentity.TileEntityChestRenderer;
+import net.minecraft.client.renderer.tileentity.TileEntityEnderChestRenderer;
 import net.minecraft.client.renderer.tileentity.TileEntityRendererDispatcher;
 import net.minecraft.entity.passive.EntityAnimal;
 import net.minecraft.entity.passive.EntityChicken;
@@ -38,6 +42,7 @@ import org.joml.Matrix4fc;
 
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
+import java.util.Iterator;
 
 /** Predict current poses, but learn ownership only from a matching ordinary Angelica draw. */
 final class EarlyEntityProbe {
@@ -110,10 +115,10 @@ final class EarlyEntityProbe {
     private final IdentityHashMap<Object, Batch> verified = new IdentityHashMap<>();
     private final IdentityHashMap<TileEntityChest, TileEntityChest> verifiedPartners = new IdentityHashMap<>();
     private final IdentityHashMap<TileEntityChest, Boolean> halves = new IdentityHashMap<>();
-    private final IdentityHashMap<Object, Boolean> listed = new IdentityHashMap<>();
+    private final BlockEntityCandidates<TileEntity> tiles = new BlockEntityCandidates<>();
     private final BasicMachinePass machines = RemixClient.booleanProperty("rtxremix.gtnh.pass0BasicMachines", true)
             ? new BasicMachinePass(EXTENDED) : null;
-    private boolean machineScene, complete;
+    private boolean complete;
     private int animals, expectedParts, boxes, frames, dispatched, unresolved;
     private final Samples animalSamples = new Samples(), chestSamples = new Samples();
 
@@ -182,9 +187,9 @@ final class EarlyEntityProbe {
         // Pooled entries outlive the world. Only the verification map may retain a partner between frames.
         for (Entry entry : owners.values()) entry.partner = null;
         owners.clear();
-        listed.clear();
+        tiles.reset();
         halves.clear();
-        complete = machineScene = false;
+        complete = false;
         animals = expectedParts = boxes = 0;
         for (Batch b : batches) {
             b.count = b.armed = 0;
@@ -222,12 +227,53 @@ final class EarlyEntityProbe {
         return (MathHelper.sin(phase) + 1) * amplitude;
     }
 
+    boolean inspectTiles(World world, SceneCamera camera, Iterator<TileEntity> candidates) {
+        var renderer = CeleritasWorldRenderer.getInstanceOrNull();
+        if (renderer == null || renderer.getWorld() != world) return false;
+        tiles.collect(candidates, LIMIT, tile -> {
+            if (tile.isInvalid() || tile.getWorldObj() != world) return BlockEntityCandidates.Kind.UNKNOWN;
+            double distance = tile.getDistanceFrom(camera.renderX(), camera.renderY(), camera.renderZ());
+            if (BlockEntityCandidates.outsideDispatchRange(distance, tile.getMaxRenderDistanceSquared())) {
+                return BlockEntityCandidates.Kind.CULLED;
+            }
+            if (tile instanceof SectionBuiltBlockEntity) return BlockEntityCandidates.Kind.UNKNOWN;
+            if (tile.getClass() == TileEntityChest.class || tile.getClass() == TileEntityEnderChest.class) {
+                var actual = TileEntityRendererDispatcher.instance.getSpecialRenderer(tile);
+                var expected = tile.getClass() == TileEntityChest.class
+                        ? TileEntityChestRenderer.class : TileEntityEnderChestRenderer.class;
+                return actual != null && actual.getClass() == expected
+                        ? BlockEntityCandidates.Kind.MODEL : BlockEntityCandidates.Kind.UNKNOWN;
+            }
+            if (machines != null && machines.terrainOnly(world, tile)) return BlockEntityCandidates.Kind.TERRAIN_ONLY;
+            return outsideStaticBounds(renderer, tile) ? BlockEntityCandidates.Kind.CULLED : BlockEntityCandidates.Kind.UNKNOWN;
+        });
+        return tiles.complete();
+    }
+
+    // Section-gated Angelica can accept the whole section without testing individual boxes.
+    // Global entries instead use the cached AABB. Require rejection by both paths.
+    private static boolean outsideStaticBounds(CeleritasWorldRenderer renderer, TileEntity tile) {
+        var view = renderer.getLastViewport();
+        if (view == null || !(tile instanceof ITileEntityBoundingBoxCache cache)
+                || cache.angelica$boundsClass() != TileEntityRenderBoundsRegistry.STATIC) return false;
+        // Viewport's int overload takes a center and half extents. Use the double min/max overload.
+        double x = tile.xCoord & ~15, y = tile.yCoord & ~15, z = tile.zCoord & ~15;
+        if (view.isBoxVisible(x, y, z, x + 16, y + 16, z + 16)) return false;
+        var box = cache.angelica$getCachedRenderBoundingBox();
+        return !TileEntityRenderBoundsRegistry.isInfiniteExtentsBox(box)
+                && box.minX <= box.maxX && box.minY <= box.maxY && box.minZ <= box.maxZ
+                && !inView(renderer, box);
+    }
+
+    boolean needsBlockEntityBackground() { return tiles.needsBackground(); }
+
     void capture(World world, Object viewer, SceneCamera camera, float tick, WorldEntityCapture cache) {
         var renderer = CeleritasWorldRenderer.getInstanceOrNull();
-        if (renderer == null || world.loadedEntityList.size() - 1 > LIMIT || world.loadedTileEntityList.size() > LIMIT) return;
+        if (renderer == null || !tiles.complete() || world.loadedEntityList.size() - 1 > LIMIT) return;
         for (Object owner : world.loadedEntityList) {
             if (owner == viewer) continue;
             Batch batch;
+            // GTNH can wrap these renderers. Require the actual model, texture and layer proof below.
             if (owner.getClass() == EntityPig.class && !((EntityPig) owner).getSaddled()) batch = pigs;
             else if (owner.getClass() == EntityCow.class) batch = cows;
             else if (EXTENDED && owner.getClass() == EntitySheep.class && ((EntitySheep) owner).getSheared()
@@ -268,11 +314,7 @@ final class EarlyEntityProbe {
                         part.rotationPointZ * SCALE).rotateZYX(part.rotateAngleZ, part.rotateAngleY, part.rotateAngleX);
             }
         }
-        if (!world.loadedTileEntityList.isEmpty()) {
-            var tiles = renderer.blockEntityIterator();
-            while (tiles.hasNext()) listed.put(tiles.next(), true);
-        }
-        for (Object owner : world.loadedTileEntityList) {
+        for (TileEntity owner : tiles.models()) {
             Batch batch;
             float lid;
             if (owner.getClass() == TileEntityChest.class) {
@@ -298,15 +340,10 @@ final class EarlyEntityProbe {
                 if (c.getBlockType() != Blocks.ender_chest) return;
                 batch = ender;
                 lid = lidRotation(c.field_145975_i, c.field_145972_a, tick);
-            } else {
-                if (machines == null || !machines.terrainOnly(world, owner)) return;
-                machineScene = true;
-                continue;
-            }
-            TileEntity c = (TileEntity) owner;
+            } else return;
+            TileEntity c = owner;
             if (c.isInvalid() || c.getWorldObj() != world || world.getTileEntity(c.xCoord, c.yCoord, c.zCoord) != c
-                    || !listed.containsKey(c) || !inView(renderer, c.getRenderBoundingBox())
-                    || c.getDistanceFrom(camera.renderX(), camera.renderY(), camera.renderZ()) >= c.getMaxRenderDistanceSquared()) return;
+                    || !inView(renderer, c.getRenderBoundingBox())) return;
             Entry e = add(c, batch);
             boxes++;
             e.lid = lid;
@@ -325,7 +362,7 @@ final class EarlyEntityProbe {
             e.meshes[1] = cache.modelGeometry(e.chest.chestLid, SCALE);
             e.meshes[2] = cache.modelGeometry(e.chest.chestKnob, SCALE);
         }
-        complete = halves.isEmpty() && owners.size() == animals + boxes && (machineScene || !owners.isEmpty());
+        complete = halves.isEmpty() && owners.size() == animals + boxes && (tiles.machines() || !owners.isEmpty());
     }
 
     private static int neighborCount(TileEntityChest c) {
@@ -334,8 +371,6 @@ final class EarlyEntityProbe {
     }
 
     private static boolean validDoubleChest(TileEntityChest c, World world) {
-        var renderer = TileEntityRendererDispatcher.instance.getSpecialRenderer(c);
-        if (renderer == null || renderer.getClass() != TileEntityChestRenderer.class) return false;
         int dx = c.adjacentChestXNeg != null ? -1 : c.adjacentChestXPos != null ? 1 : 0;
         int dz = c.adjacentChestZNeg != null ? -1 : c.adjacentChestZPos != null ? 1 : 0;
         TileEntityChest other = dx < 0 ? c.adjacentChestXNeg : dx > 0 ? c.adjacentChestXPos
@@ -384,7 +419,7 @@ final class EarlyEntityProbe {
         }
     }
 
-    boolean machineScene() { return machineScene; }
+    boolean machineScene() { return tiles.machines(); }
     boolean published(int entityParts, int chestParts) {
         return completePublication(expectedParts, boxes, entityParts, chestParts);
     }

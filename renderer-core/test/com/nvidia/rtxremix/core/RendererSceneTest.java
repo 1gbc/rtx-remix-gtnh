@@ -168,6 +168,9 @@ class RendererSceneTest {
         assertFalse(manager.coversOpaque(0, 0, 0, section.owner(), 1));
         assertTrue(manager.coversOpaque(0, 0, 0, section.owner(), 2));
         assertFalse(manager.coversOpaqueWithoutOptics(0, 0, 0, section.owner(), 1));
+        assertEquals(ChunkManager.OpaqueStatus.INCOMPLETE, manager.opaqueStatus(0, 0, 0, section.owner(), 1));
+        assertEquals(ChunkManager.OpaqueStatus.OPAQUE_ONLY, manager.opaqueStatus(0, 0, 0, section.owner(), 2));
+        assertEquals(ChunkManager.OpaqueStatus.INCOMPLETE, manager.opaqueStatus(0, 0, 0, new Object(), 2));
         assertTrue(manager.coversOpaqueWithoutOptics(0, 0, 0, section.owner(), 2));
         assertFalse(manager.coversOpaqueWithoutOptics(0, 0, 0, new Object(), 2));
         assertEquals(0, manager.captureStatus().pending());
@@ -329,6 +332,7 @@ class RendererSceneTest {
         assertTrue(manager.update("world", 0, 0, 0));
         assertTrue(manager.coversOpaque(16, 0, 0, section.owner(), 1));
         assertFalse(manager.coversOpaqueWithoutOptics(16, 0, 0, section.owner(), 1));
+        assertEquals(ChunkManager.OpaqueStatus.WITH_OPTICS, manager.opaqueStatus(16, 0, 0, section.owner(), 1));
         assertFalse(manager.coversOpaque(16, 0, 0, section.owner(), 2));
         var preview = new ChunkManager.DrawState(0, 0, 0, 0, 0, false, false, false, false, 23, 0);
         var full = new ChunkManager.DrawState(0, 0, 0, 0, 0, false, false, true, false, 23, 0);
@@ -383,6 +387,7 @@ class RendererSceneTest {
         disposed.set(true);
         assertTrue(manager.update("world", 0, 0, 0));
         assertFalse(manager.coversOpaque(16, 0, 0, section.owner(), 1));
+        assertEquals(ChunkManager.OpaqueStatus.INCOMPLETE, manager.opaqueStatus(16, 0, 0, section.owner(), 1));
         assertEquals(0, manager.draw(view, (data, usesAtlas, opaque, leaves, water) -> fail("Disposed section")));
         assertEquals(List.of("create", "create", "add", "add", "remove", "remove"), fixture.calls);
     }

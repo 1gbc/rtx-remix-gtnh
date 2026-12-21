@@ -67,20 +67,27 @@ public final class ChunkManager<F, S, D, M> {
         return sections.accepts(section, buildTime) && !capture.hasNewerBuild(section, buildTime);
     }
 
+    public enum OpaqueStatus { INCOMPLETE, OPAQUE_ONLY, WITH_OPTICS }
+
+    /** Resolve both decisions from the same generation and live meshes in one section lookup. */
+    public OpaqueStatus opaqueStatus(int x, int y, int z, Object owner, int buildTime) {
+        var resident = sections.resident(TerrainSection.key(x, y, z));
+        if (resident == null || resident.buildTime() != buildTime || !hasLiveOpaqueAssets(resident, owner)) {
+            return OpaqueStatus.INCOMPLETE;
+        }
+        var assets = resident.assets();
+        return assets.clearGlass == null && assets.water == null && assets.glass == null
+                && assets.translucentFallback() == null ? OpaqueStatus.OPAQUE_ONLY : OpaqueStatus.WITH_OPTICS;
+    }
+
     /** Requires the current loader build and at least one live native opaque or cutout mesh. */
     public boolean coversOpaque(int x, int y, int z, Object owner, int buildTime) {
-        var resident = sections.resident(TerrainSection.key(x, y, z));
-        if (resident == null || resident.buildTime() != buildTime) return false;
-        return hasLiveOpaqueAssets(resident, owner);
+        return opaqueStatus(x, y, z, owner, buildTime) != OpaqueStatus.INCOMPLETE;
     }
 
     /** Early presentation cannot rely on a later optical pass to fill in visible glass or liquid. */
     public boolean coversOpaqueWithoutOptics(int x, int y, int z, Object owner, int buildTime) {
-        var resident = sections.resident(TerrainSection.key(x, y, z));
-        if (resident == null || resident.buildTime() != buildTime || !hasLiveOpaqueAssets(resident, owner)) return false;
-        var assets = resident.assets();
-        return assets.clearGlass == null && assets.water == null && assets.glass == null
-                && assets.translucentFallback() == null;
+        return opaqueStatus(x, y, z, owner, buildTime) == OpaqueStatus.OPAQUE_ONLY;
     }
 
     /** True when this section already has a live resident opaque mesh for the same owner while a rebuild is queued. */
