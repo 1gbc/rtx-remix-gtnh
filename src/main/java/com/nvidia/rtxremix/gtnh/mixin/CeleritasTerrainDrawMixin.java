@@ -55,7 +55,7 @@ public abstract class CeleritasTerrainDrawMixin {
                                 OcclusionCuller.isWithinFrustum(viewport, x, y, z), true, withinInterior);
                     },
                     () -> CeleritasTerrainCoverage.hasBlockEntityDraws(manager),
-                    renderer::blockEntityIterator,
+                    visitor -> CeleritasTerrainCoverage.visitBlockEntities(manager, visitor),
                     () -> CeleritasTerrainCoverage.hasEmptyTranslucentDraw(manager),
                     () -> original.call(manager, matrices, pass, occlusionCamera, camera));
             return;

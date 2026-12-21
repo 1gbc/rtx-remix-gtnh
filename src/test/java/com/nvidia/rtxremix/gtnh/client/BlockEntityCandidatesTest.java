@@ -78,4 +78,40 @@ class BlockEntityCandidatesTest {
         assertFalse(tiles.machines());
         assertFalse(tiles.needsBackground());
     }
+
+    @Test
+    void visitorShortCircuitsOnZeroModelBudgetInspectionCapAndMidWalkFailure() {
+        int[] visited = {0};
+        tiles.collect(visitor -> {
+            for (String tile : List.of("box", "machine", "never")) {
+                visited[0]++;
+                if (!visitor.test(tile)) return;
+            }
+        }, 0, 512, tile -> "box".equals(tile) ? MODEL : TERRAIN_ONLY);
+        assertEquals(1, visited[0], "zero model budget must stop on the first chest");
+        assertFalse(tiles.complete());
+        assertTrue(tiles.needsBackground());
+
+        visited[0] = 0;
+        tiles.collect(visitor -> {
+            for (int i = 0; i < 100; i++) {
+                visited[0]++;
+                if (!visitor.test("m" + i)) return;
+            }
+        }, 0, 10, tile -> TERRAIN_ONLY);
+        assertEquals(11, visited[0], "inspection cap must stop after maxInspect + 1 tiles");
+        assertFalse(tiles.complete());
+        assertTrue(tiles.needsBackground());
+
+        assertThrows(IllegalStateException.class, () -> tiles.collect(visitor -> {
+            if (!visitor.test("machine")) return;
+            visitor.test("boom");
+        }, 1, 512, tile -> {
+            if ("boom".equals(tile)) throw new IllegalStateException();
+            return TERRAIN_ONLY;
+        }));
+        assertFalse(tiles.complete());
+        assertFalse(tiles.machines(), "mid-walk exception must reset machine flag");
+        assertTrue(tiles.needsBackground());
+    }
 }

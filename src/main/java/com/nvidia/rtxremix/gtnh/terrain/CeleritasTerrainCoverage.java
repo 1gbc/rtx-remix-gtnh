@@ -3,13 +3,16 @@ package com.nvidia.rtxremix.gtnh.terrain;
 import com.gtnewhorizons.angelica.rendering.celeritas.AngelicaRenderSectionManager;
 import com.gtnewhorizons.angelica.rendering.celeritas.BlockRenderLayer;
 import com.nvidia.rtxremix.core.TerrainSection;
+import net.minecraft.tileentity.TileEntity;
 import org.embeddedt.embeddium.impl.render.chunk.compile.sorting.QuadPrimitiveType;
+import org.embeddedt.embeddium.impl.render.chunk.data.MinecraftBuiltRenderSectionData;
 import org.embeddedt.embeddium.impl.render.chunk.region.RenderRegion;
 import org.embeddedt.embeddium.impl.render.chunk.terrain.TerrainRenderPass;
 import org.embeddedt.embeddium.impl.render.chunk.vertex.format.ChunkMeshFormats;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Predicate;
 
 public final class CeleritasTerrainCoverage {
     private CeleritasTerrainCoverage() {}
@@ -39,6 +42,42 @@ public final class CeleritasTerrainCoverage {
             if (lists.next().getSectionsWithEntitiesCount() != 0) return true;
         }
         return false;
+    }
+
+    /**
+     * Streams visible and global Celeritas block entities without allocating a combined iterator list.
+     * Checks global block entities first because multiblocks and beacons reject early pass-0 in O(1).
+     */
+    @SuppressWarnings("unchecked")
+    public static void visitBlockEntities(AngelicaRenderSectionManager manager, Predicate<TileEntity> visitor) {
+        for (var section : manager.getSectionsWithGlobalEntities()) {
+            var context = section.getBuiltContext();
+            if (context instanceof MinecraftBuiltRenderSectionData<?, ?> built && built.globalBlockEntities != null) {
+                var tiles = (List<TileEntity>) built.globalBlockEntities;
+                for (int i = 0, n = tiles.size(); i < n; i++) {
+                    if (!visitor.test(tiles.get(i))) return;
+                }
+            }
+        }
+        var lists = manager.getRenderLists().iterator(false);
+        while (lists.hasNext()) {
+            var list = lists.next();
+            if (list.getSectionsWithEntitiesCount() == 0) continue;
+            var region = list.getRegion();
+            var sections = list.sectionsWithEntitiesIterator();
+            if (sections == null) continue;
+            while (sections.hasNext()) {
+                var section = region.getSection(sections.nextByteAsInt());
+                if (section == null) continue;
+                var context = section.getBuiltContext();
+                if (context instanceof MinecraftBuiltRenderSectionData<?, ?> built && built.culledBlockEntities != null) {
+                    var tiles = (List<TileEntity>) built.culledBlockEntities;
+                    for (int i = 0, n = tiles.size(); i < n; i++) {
+                        if (!visitor.test(tiles.get(i))) return;
+                    }
+                }
+            }
+        }
     }
 
     public static boolean covers(AngelicaRenderSectionManager manager, TerrainSection.OpaqueCoverage coverage,

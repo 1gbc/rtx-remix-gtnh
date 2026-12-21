@@ -20,16 +20,33 @@ final class GraphicsSettings {
     static final String DLFG_INTERPOLATED_FRAMES = "rtx.dlfg.maxInterpolatedFrames";
     static final String MIN_INDIRECT_BOUNCES = "rtx.pathMinBounces";
 
+    static String minIndirectBounces(String maxBounces) {
+        return minIndirectBounces(maxBounces, Integer.getInteger("rtxremix.gtnh.minIndirectBounces", 1));
+    }
+
+    static String minIndirectBounces(String maxBounces, int desiredMin) {
+        int max;
+        try {
+            max = Integer.parseInt(maxBounces);
+        } catch (NumberFormatException | NullPointerException ignored) {
+            max = 1;
+        }
+        int clampedMax = Math.max(0, max);
+        int clampedMin = Math.max(0, Math.min(clampedMax, desiredMin));
+        return Integer.toString(clampedMin);
+    }
+
     enum Option {
         PRESET("rtx.graphicsPreset", "5", "5", "0", "1", "2", "3", "4"),
         UPSCALER("rtx.upscalerType", "1", "1", "3", "0"),
-        DLSS_MODE("rtx.qualityDLSS", "4", "4", "3", "2", "1", "5"),
+        DLSS_MODE("rtx.qualityDLSS", "4", "4", "3", "2", "1", "0", "5"),
         RECONSTRUCTION("rtx.enableRayReconstruction", "True", "True", "False"),
         RR_MODEL("rtx.rayreconstruction.preset", "0", "0", "4", "5", "6"),
         BRIGHTNESS("rtx.userBrightness.userBrightness", "50"),
-        INDIRECT_BOUNCES("rtx.pathMaxBounces", "4", "3", "4", "6", "8"),
+        INDIRECT_BOUNCES("rtx.pathMaxBounces", "4", "1", "2", "3", "4", "6", "8"),
         VIVID("rtx.localtonemap.boostLocalContrast", "False", "False", "True"),
         LOW_LIGHT_EV("rtx.autoExposure.evMinValue", "-2.5", "-2.5", "-6"),
+        BLOCK_LIGHT_LIMIT("maxBlockLights", "384", "128", "256", "384", "512", "768"),
         FRAME_GENERATION("frameGenerationMultiplier", "0", "0", "2", "3", "4", "5", "6"),
         SKY_FILL("skyFillPercent", "300", "0", "100", "200", "300", "450", "600"),
         SATURATION("rtx.tonemap.saturation", "1.2", "0.9", "1", "1.12", "1.2", "1.3"),
@@ -93,7 +110,7 @@ final class GraphicsSettings {
         Category category() {
             return switch (this) {
                 case PRESET, UPSCALER, DLSS_MODE, RECONSTRUCTION, RR_MODEL, FRAME_GENERATION, INDIRECT_BOUNCES -> Category.QUALITY;
-                case SUN_STRENGTH, SUN_SOFTNESS, SKY_FILL, SHADOW_TONE, LOW_LIGHT_EV -> Category.LIGHT;
+                case SUN_STRENGTH, SUN_SOFTNESS, SKY_FILL, SHADOW_TONE, LOW_LIGHT_EV, BLOCK_LIGHT_LIMIT -> Category.LIGHT;
                 case BRIGHTNESS, VIVID, SATURATION, BLOOM -> Category.COLOR;
                 case FOG, VOLUME_CLOUDS, CLOUD_COVERAGE, CLOUD_SHADOWS -> Category.ATMOSPHERE;
                 case REFRACTIVE_WATER, WATER_ANIMATION, WATER_WAVES, WATER_SCATTERING -> Category.WATER;

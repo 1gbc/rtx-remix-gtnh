@@ -28,9 +28,11 @@ import java.util.concurrent.ConcurrentHashMap;
 final class BlockLights {
     private static final int LOCAL_RADIUS = 48;
     private static final int LOCAL_LIGHTS = 192;
-    static final int MAX_LIGHTS = Math.max(256, Math.min(2048, Integer.getInteger("rtxremix.gtnh.maxBlockLights", 768)));
+    static final int MAX_LIGHTS = Math.max(128, Math.min(2048, Integer.getInteger("rtxremix.gtnh.maxBlockLights", 384)));
     private static final int MAX_INDICATORS = 20;
-    private static final int MAX_LAMP_FACES = 256;
+    private static final int MAX_LAMP_FACES = 128;
+    private static final boolean MERGE_COPLANAR_FACES = Boolean.parseBoolean(
+            System.getProperty("rtxremix.gtnh.mergeBlockLights", "true"));
     private static final int INDICATOR_RANGE = 20;
     private static final int LAMP_FACE_RANGE = 64;
     private static final int LIGHTS_PER_CELL = 8;
@@ -73,6 +75,7 @@ final class BlockLights {
     private int gatheredBudgetLights;
     private int indicatorCount;
     private int reconcileCount;
+    private int maxLights = MAX_LIGHTS;
 
     BlockLights(RemixLightStore lights) {
         active = lights == null ? null
@@ -166,7 +169,147 @@ final class BlockLights {
                 }
             }
         }
+        if (MERGE_COPLANAR_FACES && lights != null && lights.size() > 1) {
+            lights = mergeCoplanarFaces(lights);
+        }
         return sectionLighting(lights, decorative, microblocks);
+    }
+
+    static ArrayList<Source> mergeCoplanarFaces(List<Source> lights) {
+        if (lights == null || lights.isEmpty()) return new ArrayList<>();
+        if (lights.size() == 1) return new ArrayList<>(lights);
+        var result = new ArrayList<Source>(lights.size());
+        Map<PlaneGroup, ArrayList<Source>> groups = null;
+        for (int i = 0, n = lights.size(); i < n; i++) {
+            var source = lights.get(i);
+            var lamp = source.lamp();
+            if (!isMergeableBlockFace(source, lamp)) {
+                result.add(source);
+                continue;
+            }
+            var side = ForgeDirection.VALID_DIRECTIONS[source.orientation()];
+            int plane = side.offsetX != 0 ? source.x() : side.offsetY != 0 ? source.y() : source.z();
+            var groupKey = new PlaneGroup(source.type(), source.orientation(), plane, source.level(),
+                    Float.floatToIntBits(lamp.width()), Float.floatToIntBits(lamp.red()),
+                    Float.floatToIntBits(lamp.green()), Float.floatToIntBits(lamp.blue()));
+            if (groups == null) groups = new HashMap<>();
+            groups.computeIfAbsent(groupKey, ignored -> new ArrayList<>()).add(source);
+        }
+        if (groups == null) return result;
+        for (var entry : groups.entrySet()) {
+            var group = entry.getValue();
+            if (group.size() == 1) {
+                result.add(group.get(0));
+                continue;
+            }
+            mergePlaneGroup(entry.getKey(), group, result);
+        }
+        return result;
+    }
+
+    private static boolean isMergeableBlockFace(Source source, Lamp lamp) {
+        if (lamp == null) return false;
+        var type = source.type();
+        if (type != Emitter.GLOWSTONE_FACE && type != Emitter.DECORATIVE_FACE && type != Emitter.LAMP_FACE) return false;
+        int orientation = source.orientation();
+        return orientation >= 0 && orientation < ForgeDirection.VALID_DIRECTIONS.length
+                && source.slot() == orientation
+                && lamp.width() == lamp.height() && lamp.width() >= 0.875f;
+    }
+
+    private static void mergePlaneGroup(PlaneGroup key, ArrayList<Source> group, ArrayList<Source> out) {
+        var side = ForgeDirection.VALID_DIRECTIONS[key.orientation()];
+        int minU = Integer.MAX_VALUE, maxU = Integer.MIN_VALUE;
+        int minV = Integer.MAX_VALUE, maxV = Integer.MIN_VALUE;
+        for (int i = 0, n = group.size(); i < n; i++) {
+            var s = group.get(i);
+            int u = axisU(side, s);
+            int v = axisV(side, s);
+            if (u < minU) minU = u;
+            if (u > maxU) maxU = u;
+            if (v < minV) minV = v;
+            if (v > maxV) maxV = v;
+        }
+        long spanULong = (long) maxU - minU + 1;
+        long spanVLong = (long) maxV - minV + 1;
+        if (spanULong <= 0 || spanVLong <= 0 || spanULong * spanVLong > 4096) {
+            out.addAll(group);
+            return;
+        }
+        int spanU = (int) spanULong;
+        int spanV = (int) spanVLong;
+        var grid = new Source[spanU * spanV];
+        for (int i = 0, n = group.size(); i < n; i++) {
+            var s = group.get(i);
+            int idx = (axisV(side, s) - minV) * spanU + (axisU(side, s) - minU);
+            if (grid[idx] != null) {
+                // Unexpected duplicate block face at the same coordinates; preserve safely.
+                out.add(s);
+            } else {
+                grid[idx] = s;
+            }
+        }
+        for (int v = 0; v < spanV; v++) {
+            int row = v * spanU;
+            for (int u = 0; u < spanU; u++) {
+                var origin = grid[row + u];
+                if (origin == null) continue;
+                int du = 1;
+                while (u + du < spanU && grid[row + u + du] != null) du++;
+                int dv = 1;
+                outer:
+                while (v + dv < spanV) {
+                    int nextRow = (v + dv) * spanU;
+                    for (int k = 0; k < du; k++) {
+                        if (grid[nextRow + u + k] == null) break outer;
+                    }
+                    dv++;
+                }
+                for (int y = 0; y < dv; y++) {
+                    int clearRow = (v + y) * spanU;
+                    for (int x = 0; x < du; x++) grid[clearRow + u + x] = null;
+                }
+                if (du == 1 && dv == 1) {
+                    out.add(origin);
+                    continue;
+                }
+                var baseLamp = origin.lamp();
+                float tile = baseLamp.width();
+                float mergedWidth = (du - 1) + tile;
+                float mergedHeight = (dv - 1) + tile;
+                // Preserve exact total luminous flux across the merged rectangular emitter.
+                float fluxScale = (float) (((double) du * dv * tile * tile) / ((double) mergedWidth * mergedHeight));
+                double centerU = minU + u + du * 0.5;
+                double centerV = minV + v + dv * 0.5;
+                double cx, cy, cz;
+                if (side.offsetX != 0) {
+                    cx = baseLamp.x();
+                    cy = centerU;
+                    cz = centerV;
+                } else if (side.offsetY != 0) {
+                    cx = centerV;
+                    cy = baseLamp.y();
+                    cz = centerU;
+                } else {
+                    cx = centerU;
+                    cy = centerV;
+                    cz = baseLamp.z();
+                }
+                var mergedLamp = new Lamp(cx, cy, cz, mergedWidth, mergedHeight,
+                        baseLamp.directionU(), baseLamp.directionV(), baseLamp.outward(),
+                        baseLamp.red() * fluxScale, baseLamp.green() * fluxScale, baseLamp.blue() * fluxScale);
+                out.add(new Source(origin.x(), origin.y(), origin.z(), origin.level(), origin.type(),
+                        origin.orientation(), true, mergedLamp, null, origin.slot()));
+            }
+        }
+    }
+
+    private static int axisU(ForgeDirection side, Source source) {
+        return side.offsetX != 0 ? source.y() : side.offsetY != 0 ? source.z() : source.x();
+    }
+
+    private static int axisV(ForgeDirection side, Source source) {
+        return side.offsetX != 0 ? source.z() : side.offsetY != 0 ? source.x() : source.y();
     }
 
     static SectionLighting sectionLighting(List<Source> lights, Map<Integer, ModLampColors.Fixture> decorative,
@@ -297,6 +440,16 @@ final class BlockLights {
 
     void invalidate() { dirty = true; }
 
+    int maxLights() { return maxLights; }
+
+    void setMaxLights(int limit) {
+        int clamped = Math.max(128, Math.min(2048, limit));
+        if (maxLights != clamped) {
+            maxLights = clamped;
+            invalidate();
+        }
+    }
+
     boolean beginFrame(double x, double y, double z, int sceneOriginX, int sceneOriginZ) {
         if (originX != sceneOriginX || originZ != sceneOriginZ) {
             originX = sceneOriginX;
@@ -327,15 +480,28 @@ final class BlockLights {
             double dx = (lamp == null ? light.x() + 0.5 : lamp.x()) - cameraX;
             double dy = (lamp == null ? light.y() + 0.5 : lamp.y()) - cameraY;
             double dz = (lamp == null ? light.z() + 0.5 : lamp.z()) - cameraZ;
+            if (lamp != null && (lamp.width() > 1f || lamp.height() > 1f)) {
+                var u = lamp.directionU();
+                var v = lamp.directionV();
+                double halfU = lamp.width() * 0.5;
+                double halfV = lamp.height() * 0.5;
+                double projU = -(dx * u.x + dy * u.y + dz * u.z);
+                double projV = -(dx * v.x + dy * v.y + dz * v.z);
+                double clampU = Math.max(-halfU, Math.min(halfU, projU));
+                double clampV = Math.max(-halfV, Math.min(halfV, projV));
+                dx += clampU * u.x + clampV * v.x;
+                dy += clampU * u.y + clampV * v.y;
+                dz += clampU * u.z + clampV * v.z;
+            }
             candidates.add(new Candidate(light, dx * dx + dy * dy + dz * dz));
         }
     }
 
     void draw() {
         if (dirty) {
-            chooseLights(candidates, selected, cellCounts);
+            chooseLights(candidates, selected, cellCounts, maxLights);
             candidates.clear();
-            selectionDependsOnCamera = gatheredBudgetLights > MAX_LIGHTS || hasRangedAccents;
+            selectionDependsOnCamera = gatheredBudgetLights > maxLights || hasRangedAccents;
             boolean sameOrigin = reconciled && originX == reconciledOriginX && originZ == reconciledOriginZ;
             if (!sameOrigin || !selected.equals(previousSelected)) {
                 previousSelected.clear();
@@ -359,39 +525,47 @@ final class BlockLights {
     }
 
     static void chooseLights(List<Candidate> candidates, HashSet<Source> selected) {
-        chooseLights(candidates, selected, new CellCounts());
+        chooseLights(candidates, selected, MAX_LIGHTS);
     }
 
-    private static void chooseLights(List<Candidate> candidates, HashSet<Source> selected, CellCounts counts) {
+    static void chooseLights(List<Candidate> candidates, HashSet<Source> selected, int maxLights) {
+        chooseLights(candidates, selected, new CellCounts(), maxLights);
+    }
+
+    private static void chooseLights(List<Candidate> candidates, HashSet<Source> selected, CellCounts counts,
+            int budgetLimit) {
         selected.clear();
         if (candidates.isEmpty()) return;
+        int limit = Math.max(1, budgetLimit);
+        int localQuota = Math.min(LOCAL_LIGHTS, Math.max(1, limit / 2));
+        int lampFaceBudget = Math.min(MAX_LAMP_FACES, Math.max(32, limit / 3));
         int budgetCount = 0;
         boolean hasAccents = false;
         for (int i = 0, n = candidates.size(); i < n; i++) {
             if (candidates.get(i).source().usesBlockLightBudget()) budgetCount++;
             else hasAccents = true;
         }
-        if (budgetCount <= MAX_LIGHTS && !hasAccents) {
+        if (budgetCount <= limit && !hasAccents) {
             for (int i = 0, n = candidates.size(); i < n; i++) selected.add(candidates.get(i).source());
             return;
         }
         candidates.sort(BY_DISTANCE);
-        if (budgetCount <= MAX_LIGHTS) {
+        if (budgetCount <= limit) {
             for (int i = 0, n = candidates.size(); i < n; i++) {
                 var source = candidates.get(i).source();
                 if (source.usesBlockLightBudget()) selected.add(source);
             }
         } else {
             for (var candidate : candidates) {
-                if (selected.size() >= LOCAL_LIGHTS || candidate.distance() >= LOCAL_RADIUS * LOCAL_RADIUS) break;
+                if (selected.size() >= localQuota || candidate.distance() >= LOCAL_RADIUS * LOCAL_RADIUS) break;
                 if (!candidate.source().usesBlockLightBudget()) continue;
                 selected.add(candidate.source());
             }
             counts.clear();
             // Give separate areas a light before filling the remaining slots with nearby clusters.
-            for (int quota = 1; quota <= LIGHTS_PER_CELL && selected.size() < MAX_LIGHTS; quota *= 2) {
+            for (int quota = 1; quota <= LIGHTS_PER_CELL && selected.size() < limit; quota *= 2) {
                 for (var candidate : candidates) {
-                    if (selected.size() >= MAX_LIGHTS) break;
+                    if (selected.size() >= limit) break;
                     var source = candidate.source();
                     if (!source.usesBlockLightBudget() || selected.contains(source)) continue;
                     long cell = packCell(source.x() >> 5, source.y() >> 5, source.z() >> 5);
@@ -401,9 +575,9 @@ final class BlockLights {
                 }
             }
             // Fill any remaining unused budget nearest-first so dense corridors do not cut off early.
-            if (selected.size() < MAX_LIGHTS) {
+            if (selected.size() < limit) {
                 for (var candidate : candidates) {
-                    if (selected.size() >= MAX_LIGHTS) break;
+                    if (selected.size() >= limit) break;
                     var source = candidate.source();
                     if (!source.usesBlockLightBudget()) continue;
                     selected.add(source);
@@ -417,11 +591,11 @@ final class BlockLights {
         double lampFaceLimit = LAMP_FACE_RANGE * LAMP_FACE_RANGE;
         for (var candidate : candidates) {
             if (candidate.distance() >= lampFaceLimit) break;
-            if (indicators >= MAX_INDICATORS && lampFaces >= MAX_LAMP_FACES) break;
+            if (indicators >= MAX_INDICATORS && lampFaces >= lampFaceBudget) break;
             var source = candidate.source();
             if (source.usesBlockLightBudget()) continue;
             if (source.type() == Emitter.LAMP_FACE) {
-                if (lampFaces < MAX_LAMP_FACES && selected.add(source)) lampFaces++;
+                if (lampFaces < lampFaceBudget && selected.add(source)) lampFaces++;
             } else if (candidate.distance() < indicatorLimit && indicators < MAX_INDICATORS && selected.add(source)) {
                 indicators++;
             }
@@ -529,6 +703,8 @@ final class BlockLights {
     record Candidate(Source source, double distance) {}
     record EmitterKey(int x, int y, int z, Emitter type, Lamp lamp, int slot) {}
     private record Placement(Source source, int originX, int originZ) {}
+    private record PlaneGroup(Emitter type, int orientation, int plane, int level, int sizeBits,
+                              int redBits, int greenBits, int blueBits) {}
 
     /** Reusable open-addressing long -> int table avoiding boxed Cell/Integer churn during light selection. */
     private static final class CellCounts {

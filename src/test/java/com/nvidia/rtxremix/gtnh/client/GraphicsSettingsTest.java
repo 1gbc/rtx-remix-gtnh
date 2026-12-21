@@ -66,4 +66,35 @@ final class GraphicsSettingsTest {
         settings.save(Map.of(Option.PRESET, "1"));
         assertNull(new GraphicsSettings(gameDirectory).values().get(Option.SKY_FILL));
     }
+
+    @Test
+    void supportsExpandedBounceAndDlssChoicesAndClampsMinimumBounces() throws IOException {
+        assertEquals("1", Option.INDIRECT_BOUNCES.validValue("1"));
+        assertEquals("2", Option.INDIRECT_BOUNCES.validValue("2"));
+        assertEquals("0", Option.DLSS_MODE.validValue("0"));
+
+        assertEquals("384", Option.BLOCK_LIGHT_LIMIT.defaultValue);
+        assertEquals("128", Option.BLOCK_LIGHT_LIMIT.validValue("128"));
+        assertEquals("768", Option.BLOCK_LIGHT_LIMIT.validValue("768"));
+        assertNull(Option.BLOCK_LIGHT_LIMIT.validValue("999"));
+        assertTrue(Option.BLOCK_LIGHT_LIMIT.local());
+        assertTrue(Option.BLOCK_LIGHT_LIMIT.independentOfPreset());
+        assertEquals(GraphicsSettings.Category.LIGHT, Option.BLOCK_LIGHT_LIMIT.category());
+        assertTrue(Option.BLOCK_LIGHT_LIMIT.ordinal() < Option.VOLUME_CLOUDS.ordinal(),
+                "numeric cycling options must remain before the boolean toggle block");
+
+        assertEquals("1", GraphicsSettings.minIndirectBounces("4", 1));
+        assertEquals("1", GraphicsSettings.minIndirectBounces("2", 1));
+        assertEquals("1", GraphicsSettings.minIndirectBounces("1", 3));
+        assertEquals("0", GraphicsSettings.minIndirectBounces("4", 0));
+        assertEquals("3", GraphicsSettings.minIndirectBounces("6", 3));
+        assertEquals("1", GraphicsSettings.minIndirectBounces(null, 1));
+
+        var settings = new GraphicsSettings(gameDirectory);
+        settings.save(Map.of(Option.INDIRECT_BOUNCES, "2", Option.DLSS_MODE, "0", Option.BLOCK_LIGHT_LIMIT, "256"));
+        var reloaded = new GraphicsSettings(gameDirectory).values();
+        assertEquals("2", reloaded.get(Option.INDIRECT_BOUNCES));
+        assertEquals("0", reloaded.get(Option.DLSS_MODE));
+        assertEquals("256", reloaded.get(Option.BLOCK_LIGHT_LIMIT));
+    }
 }

@@ -1,5 +1,26 @@
 # Gemini → Codex 专项开发交接文档 (`GEMINI_HANDOFF.md`)
 
+## 2026-12-22 · 大型 GTNH 基地帧率综合优化（`gemini/base-fps-optimization`，基线 `e5fb8a5`）
+
+- **用户实机诊断**：在大型 GTNH 基地（2560×1361 / DLSS Auto，约 38–39 fps）的 `/rtx status` 显示四大主瓶颈：
+  1. `788 block lights + 20 machine lamps`（大量逐格发光天花板/墙面）；
+  2. 自定义预设下 `RemixSession.java:2576` 硬编码 `rtx.pathMinBounces=3` 禁用前 3 跳 Russian Roulette，且菜单反弹上限最低只到 3、缺少 DLSS 超级性能；
+  3. 50 区块玻璃导致 `GeometryDepthMask` 分配 128 位 `GL_RGBA32F` 且 `0 translucent terrain mask reuses`，同时因 TESR 触发 `keepBlockEntityBackground` 落在 `COVERED_WITH_COLOR` 导致 `0 depth-only translucent composites` 与 `0 depth-only entity/chest parts`；
+  4. `e5fb8a5` 在 `tryAngelicaPass0` 每帧通过 `blockEntityIterator()` 分配列表与迭代器并高频反射检查 GT 机器，外加动态图集每帧约 8.2 次重复上传（`10,348 / 1,256 frames`）。
+- **全部落地改动（1 个独立工作树分支，全部可单点开关回退）**：
+  1. `BlockLights.java` / `TerrainScene.java` / `GraphicsSettings.java` / `GuiRemixGraphics.java` / `en_US.lang` / `zh_CN.lang`：区块级同平面矩形面光贪心合并（保总光通量、宽面采用最近点距离、保留灯笼与微方块独立，`-Drtxremix.gtnh.mergeBlockLights=false` 可回退）；默认 `MAX_LIGHTS=384`、`MAX_LAMP_FACES=128`，`/rtx` 光照页新增 `BLOCK_LIGHT_LIMIT`（`128/256/384/512/768`）实时调优。
+  2. `GraphicsSettings.java` / `RemixSession.java`：移除 `rtx.pathMinBounces=3` 硬编码，改由 `GraphicsSettings.minIndirectBounces` 默认下发 `1`（`-Drtxremix.gtnh.minIndirectBounces` 可覆写，且降档时先降 min 再改 max）；开放 `INDIRECT_BOUNCES` `1`/`2` 与 `DLSS_MODE` `0`（超级性能）。
+  3. `GeometryDepthMask.java` / `TerrainComposite.java` / `RenderOwnershipProbe.java`：清玻璃合成实时读取纹理单元 17 的 `terrainPreviewDepth`，删除 `GL_RGBA32F` 附件与 `terrainPreview` 采样器（全透明掩码统一为 64 位 `GL_RG32F`），并启用包含无色玻璃在内的 `TranslucentMask` 静态复用。
+  4. `TerrainComposite.java` / `RemixSession.java`：新增 `hasCoveredTerrainPreview`，在 `COVERED_WITH_COLOR`（且无 vanilla DH 宿主渐变）下解锁透明层与已捕获实体/箱子的只写深度渲染，跳过宿主透明着色与全屏 `afterWaterColor` 拷贝。
+  5. `CeleritasTerrainCoverage.java` / `CeleritasTerrainDrawMixin.java` / `RemixClient.java` / `BlockEntityCandidates.java` / `BasicMachinePass.java` / `EarlyEntityProbe.java` / `RemixSession.java` / `AtlasAnimations.java`：新增零分配 `visitBlockEntities`（优先全局 TESR 快速短路）、`tryAngelicaPass0` 提前过滤透明层/实体上限/DH 渐变、`checkBackground`-only 以 `modelLimit=0` 与 `MAX_INSPECT=512` 立即退出、`BasicMachinePass` 缓存 `Class<?>` 与 `MethodHandle`；`AtlasAnimations` 增加 128 位像素指纹去重并复用离堆草稿缓冲。
+- **验证结果与构建产物**：
+  - **JVM 单测**：**`329/329` PASS**（`renderer-core=94`, `root=235`, 0 failures，新增 5 项测试覆盖共面面光合并与最近点预算、反弹下限与新选项、`BlockEntityCandidates` 零模型/上限短路、`AtlasAnimations` 去重与缓冲复用）。
+  - **RTX 5070 离屏 GPU 探针**：`RenderOwnershipProbe`（Core + Compatibility Profile，含清玻璃 `GL_RG32F` 掩码复用、`COVERED_WITH_COLOR` 只写深度透明合成、复用掩码实时读取 `terrainPreviewDepth`）全项 PASS；`NightCutoutProbe` **`224/224` PASS**。
+  - **干净发布包**：`d:\workmainGemini\rtx-remix-gtnh-base-perf\build\libs\rtxremixgtnh-0.1.0-alpha.1.jar`（`1,156,038` bytes，475 类，零 QA/测试类，SHA-256 `35D240F68499B484D5C618CAE347039B07D7EB9C90A104FFF7C2DCD9421BB7E5`）。
+- **待 Codex 复核与用户实机确认项**：
+  1. 在用户大型 GTNH 基地核对合并面光后的光照均匀性、阴影及方块增删更新，确认 `block lights` 计数、`depth-only translucent composites`、`translucent terrain mask reuses`、`animated atlas updates` 与实机 FPS 变化；
+  2. 交叉审查 `COVERED_WITH_COLOR` + `hostTranslucentDepthOnly` 在含未捕获彩色半透明 TESR/告示牌叠层后方的表现，以及 `BasicMachinePass` 的 `MethodHandle` 缓存路径。
+
 ## 2026-12-20 · 夜间水面纯黑、月亮蓝晕与清晨暗云修复（`gemini/upstream-sky-full-parity`）
 
 - **用户实机反馈三项视觉问题的根因与修复**：

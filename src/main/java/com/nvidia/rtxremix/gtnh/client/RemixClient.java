@@ -40,10 +40,10 @@ import org.apache.logging.log4j.Logger;
 import org.joml.Matrix4fc;
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.IntSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -448,7 +448,7 @@ public final class RemixClient {
 
     public static void renderAngelicaOpaqueTerrain(Predicate<TerrainSection.OpaqueCoverage> covered,
             Predicate<TerrainSection.OpaqueCoverage> collectCoverage, Predicate<TerrainSection> withinRange,
-            BooleanSupplier blockEntityDraws, Supplier<Iterator<TileEntity>> blockEntities,
+            BooleanSupplier blockEntityDraws, Consumer<Predicate<TileEntity>> blockEntities,
             BooleanSupplier emptyTranslucency, Runnable draw) {
         if (wantsTerrain() && worldRenderDepth == 1) {
             try {

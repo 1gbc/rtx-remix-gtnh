@@ -320,6 +320,135 @@ class BlockLightsTest {
         assertEquals(List.of(added), lighting.lamps());
     }
 
+    @Test
+    void mergesCoplanarCeilingAndWallFacesWithExactLuminousFlux() {
+        var faces = new ArrayList<BlockLights.Source>();
+        var uDown = new org.joml.Vector3f(0, 0, 1);
+        var vDown = new org.joml.Vector3f(-1, 0, 0);
+        var nDown = new org.joml.Vector3f(0, -1, 0);
+        // 4x3 glowstone ceiling at y=70 (x=10..12, z=20..23), facing DOWN (ordinal 0).
+        float singleRad = 100f;
+        float tile = 0.98f;
+        for (int x = 10; x <= 12; x++) {
+            for (int z = 20; z <= 23; z++) {
+                var lamp = new BlockLights.Lamp(x + 0.5, 70 - 0.008, z + 0.5, tile, tile,
+                        uDown, vDown, nDown, singleRad, singleRad * 0.8f, singleRad * 0.5f);
+                faces.add(new BlockLights.Source(x, 70, z, 15, BlockLights.Emitter.GLOWSTONE_FACE,
+                        ForgeDirection.DOWN.ordinal(), true, lamp, null, ForgeDirection.DOWN.ordinal()));
+            }
+        }
+        // Adjacent differently-colored face on the same plane must NOT merge into the ceiling.
+        var tintedLamp = new BlockLights.Lamp(13.5, 70 - 0.008, 20.5, tile, tile,
+                uDown, vDown, nDown, 10f, 90f, 10f);
+        faces.add(new BlockLights.Source(13, 70, 20, 15, BlockLights.Emitter.GLOWSTONE_FACE,
+                ForgeDirection.DOWN.ordinal(), true, tintedLamp, null, ForgeDirection.DOWN.ordinal()));
+
+        // 2x2 antiblock wall at z=5 (x=0..1, y=64..65), facing NORTH (ordinal 2).
+        var uNorth = new org.joml.Vector3f(1, 0, 0);
+        var vNorth = new org.joml.Vector3f(0, -1, 0);
+        var nNorth = new org.joml.Vector3f(0, 0, -1);
+        for (int x = 0; x <= 1; x++) {
+            for (int y = 64; y <= 65; y++) {
+                var lamp = new BlockLights.Lamp(x + 0.5, y + 0.5, 5 - 0.008, 0.875f, 0.875f,
+                        uNorth, vNorth, nNorth, 45f, 45f, 45f);
+                faces.add(new BlockLights.Source(x, y, 5, 15, BlockLights.Emitter.LAMP_FACE,
+                        ForgeDirection.NORTH.ordinal(), true, lamp, null, ForgeDirection.NORTH.ordinal()));
+            }
+        }
+
+        // Standing lantern (4 small non-square faces) must remain untouched.
+        BlockLights.addLanternFaces(faces, 2, 64, 2, 0, 15, BlockLightColor.WARM);
+
+        double fluxBefore = totalRedFlux(faces);
+        var merged = BlockLights.mergeCoplanarFaces(faces);
+        // 1 merged ceiling + 1 tinted ceiling face + 1 merged antiblock wall + 4 lantern faces = 7.
+        assertEquals(7, merged.size());
+        assertEquals(fluxBefore, totalRedFlux(merged), 0.01);
+
+        var ceiling = merged.stream()
+                .filter(s -> s.type() == BlockLights.Emitter.GLOWSTONE_FACE && s.x() == 10 && s.z() == 20)
+                .findFirst().orElseThrow();
+        assertEquals(3.98f, ceiling.lamp().width(), 1e-4f);
+        assertEquals(2.98f, ceiling.lamp().height(), 1e-4f);
+        assertEquals(11.5, ceiling.lamp().x(), 1e-4);
+        assertEquals(70 - 0.008, ceiling.lamp().y(), 1e-4);
+        assertEquals(22.0, ceiling.lamp().z(), 1e-4);
+        assertEquals(12 * singleRad * tile * tile,
+                ceiling.lamp().red() * ceiling.lamp().width() * ceiling.lamp().height(), 0.01);
+
+        var wall = merged.stream()
+                .filter(s -> s.type() == BlockLights.Emitter.LAMP_FACE)
+                .findFirst().orElseThrow();
+        assertEquals(1.875f, wall.lamp().width(), 1e-4f);
+        assertEquals(1.875f, wall.lamp().height(), 1e-4f);
+        assertEquals(1.0, wall.lamp().x(), 1e-4);
+        assertEquals(65.0, wall.lamp().y(), 1e-4);
+        assertEquals(5 - 0.008, wall.lamp().z(), 1e-4);
+
+        // L-shaped 3-tile glowstone strip merges into 2 rectangles with preserved total flux.
+        var lShape = new ArrayList<BlockLights.Source>();
+        for (int[] pos : new int[][] {{0, 0}, {1, 0}, {0, 1}}) {
+            var lamp = new BlockLights.Lamp(pos[0] + 0.5, 70 - 0.008, pos[1] + 0.5, tile, tile,
+                    uDown, vDown, nDown, singleRad, singleRad, singleRad);
+            lShape.add(new BlockLights.Source(pos[0], 70, pos[1], 15, BlockLights.Emitter.GLOWSTONE_FACE,
+                    ForgeDirection.DOWN.ordinal(), true, lamp, null, ForgeDirection.DOWN.ordinal()));
+        }
+        double lFlux = totalRedFlux(lShape);
+        var lMerged = BlockLights.mergeCoplanarFaces(lShape);
+        assertEquals(2, lMerged.size());
+        assertEquals(lFlux, totalRedFlux(lMerged), 0.01);
+    }
+
+    @Test
+    void usesClosestPointDistanceForWideMergedPanelsAndRespectsLiveBudget() {
+        var lights = new BlockLights(null);
+        lights.setMaxLights(128);
+        assertEquals(128, lights.maxLights());
+
+        var widePanel = new BlockLights.Source(0, 70, 0, 15, BlockLights.Emitter.GLOWSTONE_FACE,
+                ForgeDirection.DOWN.ordinal(), true,
+                new BlockLights.Lamp(8.0, 70 - 0.008, 8.0, 15.98f, 15.98f,
+                        new org.joml.Vector3f(0, 0, 1), new org.joml.Vector3f(-1, 0, 0), new org.joml.Vector3f(0, -1, 0),
+                        100f, 100f, 100f), null, ForgeDirection.DOWN.ordinal());
+        var all = new ArrayList<BlockLights.Source>();
+        all.add(widePanel);
+        // 160 torches 6 blocks away horizontally from camera (1, 66, 1) — farther than the 4-block vertical panel distance,
+        // but closer than the panel's center (~10.7 blocks away).
+        for (int i = 0; i < 160; i++) {
+            all.add(new BlockLights.Source(7 + (i % 8), 66 + (i / 64), 1 + ((i / 8) % 8), 14,
+                    BlockLights.Emitter.TORCH, 5, false));
+        }
+        assertTrue(lights.beginFrame(1, 66, 1, 0, 0));
+        lights.gather(all);
+        lights.draw();
+        assertEquals(128, lights.activeCount());
+
+        // Raising the budget live invalidates and reconciles all 161 lights.
+        lights.setMaxLights(256);
+        assertTrue(lights.beginFrame(1, 66, 1, 0, 0));
+        lights.gather(all);
+        lights.draw();
+        assertEquals(161, lights.activeCount());
+        assertEquals(2, lights.reconcileCount());
+
+        // Verify directly via chooseLights(limit=1) that the wide panel beats a torch closer to the panel's center.
+        var chosen = new HashSet<BlockLights.Source>();
+        // Closest point on 16x16 panel from (1,66,1) is (1, 69.992, 1) -> distSq ≈ 15.94 < 36.
+        BlockLights.chooseLights(new ArrayList<>(List.of(
+                new BlockLights.Candidate(all.get(1), 36.0),
+                new BlockLights.Candidate(widePanel, 15.94))), chosen, 1);
+        assertTrue(chosen.contains(widePanel));
+        assertFalse(chosen.contains(all.get(1)));
+    }
+
+    private static double totalRedFlux(List<BlockLights.Source> sources) {
+        double sum = 0;
+        for (var s : sources) {
+            sum += s.lamp().red() * s.lamp().width() * s.lamp().height();
+        }
+        return sum;
+    }
+
     private static BlockLights.Candidate light(int x, int y, int z, double distanceSquared) {
         return new BlockLights.Candidate(new BlockLights.Source(x, y, z, 14, BlockLights.Emitter.TORCH, 5, false),
                 distanceSquared);

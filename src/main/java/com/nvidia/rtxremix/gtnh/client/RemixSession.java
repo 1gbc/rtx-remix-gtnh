@@ -656,7 +656,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     void tryAngelicaPass0(Minecraft game, BooleanSupplier emptyTranslucency, BooleanSupplier blockEntityDraws,
-            Supplier<Iterator<TileEntity>> blockEntities) {
+            Consumer<Predicate<TileEntity>> blockEntities) {
         if (!ANGELICA_PASS0_HANDOFF || !directOutputExperiment || pass0Attempted || !Float.isFinite(primaryTerrainTicks)) return;
         // The solid and cutout callbacks share one opportunity to run before host terrain rasterization.
         // Early draws bypass the coverage query that enables the visible sky.
@@ -666,19 +666,23 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 && interop.colorOutputMarked() && composite.canTryPass0()
                 && pass0Images(angelicaDepthOnlyTarget, outputWidth, outputHeight, traceWidth, traceHeight)
                 && game.gameSettings.thirdPersonView == 0 && game.renderViewEntity == game.thePlayer
-                && supportsAtmosphere(game) && game.theWorld.getRainStrength(primaryTerrainTicks) <= 0f;
-        // Angelica's iterator includes both visible-section and global TESRs. The loaded-world list
+                && supportsAtmosphere(game) && game.theWorld.getRainStrength(primaryTerrainTicks) <= 0f
+                && game.theWorld.loadedEntityList.size() - 1 <= EarlyEntityProbe.LIMIT
+                && emptyTranslucency.getAsBoolean();
+        // Angelica's render lists include both visible-section and global TESRs. The loaded-world list
         // also includes unrelated chunks, and can lag the renderer when a tile has just been replaced.
         boolean checkBackground = keepBlockEntityBackground && checkEntityLayers() && primaryTerrainCovered
                 && !directOutputFailed && interop.colorOutputMarked() && !cameraUnderwater
+                && (!distantTerrain || separateDistantLayers())
                 && game.gameSettings.thirdPersonView == 0 && game.renderViewEntity == game.thePlayer;
         if (!pass0Eligible && !checkBackground && !PROBE_EARLY_ENTITIES) return;
         boolean inspect = earlyProbe != null && !earlyEntityFailed && entityCaptureReady && worldFrame.hasOpaqueCapture();
         boolean listed = keepBlockEntityBackground || blockEntityDraws.getAsBoolean();
         if (inspect) {
             try {
-                var candidates = listed ? blockEntities.get() : java.util.Collections.<TileEntity>emptyIterator();
-                if (!earlyProbe.inspectTiles(game.theWorld, camera, candidates)) return;
+                Consumer<Predicate<TileEntity>> candidates = listed ? blockEntities : ignored -> {};
+                int modelLimit = (pass0Eligible || PROBE_EARLY_ENTITIES) ? EarlyEntityProbe.LIMIT : 0;
+                if (!earlyProbe.inspectTiles(game.theWorld, camera, candidates, modelLimit)) return;
                 if (checkBackground && !earlyProbe.needsBlockEntityBackground()) {
                     keepBlockEntityBackground = false;
                     angelicaTerrainCoverage = null;
@@ -688,8 +692,6 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 return;
             }
         }
-        // The first coverage walk already checked optical assets. Revalidate after native submission.
-        if (pass0Eligible && !emptyTranslucency.getAsBoolean()) pass0Eligible = false;
         if (inspect && (PROBE_EARLY_ENTITIES || pass0Eligible)) {
             try {
                 earlyProbe.capture(game.theWorld, game.renderViewEntity, camera, primaryTerrainTicks, worldEntities);
@@ -817,9 +819,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     private boolean wantsAngelicaEntityDepthOnly() {
         if (stagedEntities || !ANGELICA_ENTITY_DEPTH_ONLY || !RemixClient.angelicaLoaded()
-                || !composite.hasDepthOnlyTerrainPreview()) return false;
+                || !composite.hasCoveredTerrainPreview()) return false;
         var target = currentCompositeTarget(Minecraft.getMinecraft().getFramebuffer());
-        return target != null && composite.hasDepthOnlyTerrainPreview(target);
+        return target != null && composite.hasCoveredTerrainPreview(target);
     }
 
     private void checkpointPrimaryTerrain(Minecraft game) {
@@ -1662,7 +1664,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 capture = worldFrame.beginDeferredTranslucent(target, () -> composite.captureDeferredTranslucency(target, false, false));
                 translucentPassStatus = "frame target mismatch";
                 if (capture != null && beforeDraw != null) {
-                    if (composite.hasDepthOnlyTerrainPreview(target)) {
+                    if (composite.hasCoveredTerrainPreview(target) && (!distantTerrain || separateDistantLayers())) {
                         var candidate = beforeDraw.get();
                         if (candidate != null && terrain.ownsTranslucentColor(candidate, water, glass)) {
                             ownedBuilds = candidate;
@@ -1671,7 +1673,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                             capturedStatus = "captured with host color (translucent layer incomplete)";
                         }
                     } else {
-                        capturedStatus = "captured with host color (primary terrain not ready)";
+                        capturedStatus = composite.hasCoveredTerrainPreview(target)
+                                ? "captured with host color (distant fade active)"
+                                : "captured with host color (primary terrain not ready)";
                     }
                 }
             }
@@ -2504,9 +2508,15 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         updated.putAll(values);
         for (var option : Option.values()) {
             if (!option.local()) continue;
+            boolean explicit = updated.containsKey(option);
             String previous = localGraphics.getOrDefault(option, option.defaultValue);
             String value = updated.getOrDefault(option, option.defaultValue);
             updated.remove(option);
+            if (option == Option.BLOCK_LIGHT_LIMIT) {
+                if (explicit || System.getProperty("rtxremix.gtnh.maxBlockLights") == null) {
+                    terrain.setMaxBlockLights(Integer.parseInt(value));
+                }
+            }
             if (!previous.equals(value)) {
                 localGraphics.put(option, value);
                 if (option == Option.SUN_STRENGTH) {
@@ -2573,7 +2583,11 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                     }
                 }
             }
-            if (bounceLimit != null) api.setConfigVariable(GraphicsSettings.MIN_INDIRECT_BOUNCES, "3");
+            if (bounceLimit != null || "4".equals(preset)) {
+                String effectiveMax = bounceLimit != null ? bounceLimit : graphicsValue(pathBounces);
+                api.setConfigVariable(GraphicsSettings.MIN_INDIRECT_BOUNCES,
+                        GraphicsSettings.minIndirectBounces(effectiveMax));
+            }
             if (nativePresent) {
                 if ("0".equals(multiplier)) {
                     suspendFrameGeneration();
@@ -2593,7 +2607,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     private boolean awaitBounceLimit(String limit) {
         var option = GraphicsSettings.Option.INDIRECT_BOUNCES;
-        if (framesWaitingForBounceLimit++ == 0) api.setConfigVariable(option.key, limit);
+        if (framesWaitingForBounceLimit++ == 0) {
+            api.setConfigVariable(GraphicsSettings.MIN_INDIRECT_BOUNCES, GraphicsSettings.minIndirectBounces(limit));
+            api.setConfigVariable(option.key, limit);
+        }
         // Remix constrains the minimum to the resolved maximum, which updates at a frame boundary.
         if (limit.equals(graphicsValue(option))) return true;
         if (framesWaitingForBounceLimit >= 120) {

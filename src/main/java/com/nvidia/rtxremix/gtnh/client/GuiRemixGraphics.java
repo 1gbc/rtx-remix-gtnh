@@ -227,7 +227,7 @@ final class GuiRemixGraphics extends GuiScreen {
         var range = option.range();
         String name = I18n.format(key);
         if (range != null) return name + "  " + range.display(range.ticks(value));
-        if (option == Option.INDIRECT_BOUNCES) return name + "  " + value;
+        if (option == Option.INDIRECT_BOUNCES || option == Option.BLOCK_LIGHT_LIMIT) return name + "  " + value;
         if (option.ordinal() >= Option.VOLUME_CLOUDS.ordinal()) {
             return name + "  " + I18n.format(Boolean.parseBoolean(value) ? "options.on" : "options.off");
         }

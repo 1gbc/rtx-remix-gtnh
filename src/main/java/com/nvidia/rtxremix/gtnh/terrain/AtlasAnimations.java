@@ -17,8 +17,11 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.Consumer;
+import java.util.function.IntFunction;
 
 import static org.lwjgl.opengl.GL11C.GL_TEXTURE_BINDING_2D;
 import static org.lwjgl.opengl.GL11C.glGetInteger;
@@ -28,9 +31,15 @@ import static org.lwjgl.opengl.GL11C.glGetInteger;
 final class AtlasAnimations {
     private static final int CELL = 32;
     private static final int MAX_BYTES = 4 * 1024 * 1024;
-    private final RemixAPI api;
+    private static final int MIN_SCRATCH_BYTES = 16 * 1024;
+    private final Consumer<TexturePatchInfo> uploader;
+    private final IntFunction<ByteBuffer> allocator;
+    private final Consumer<ByteBuffer> freer;
     private final Map<Long, Region> pending = new LinkedHashMap<>();
+    private final HashMap<Long, TileFingerprint> lastUploaded = new HashMap<>();
     private final BitSet inUse = new BitSet();
+    private ByteBuffer pixelScratch;
+    private ByteBuffer indicatorScratch;
     private long texture;
     private int albedoFormat;
     private long emission;
@@ -43,10 +52,17 @@ final class AtlasAnimations {
     private int columns;
     private int pendingBytes;
     private long updates;
+    private long skippedDuplicateUpdates;
     private boolean failed;
 
     AtlasAnimations(RemixAPI api) {
-        this.api = api;
+        this(api::updateTextureFromMemory, MemoryUtil::memAlloc, MemoryUtil::memFree);
+    }
+
+    AtlasAnimations(Consumer<TexturePatchInfo> uploader, IntFunction<ByteBuffer> allocator, Consumer<ByteBuffer> freer) {
+        this.uploader = uploader;
+        this.allocator = allocator;
+        this.freer = freer;
     }
 
     void bind(int atlas, long texture, int width, int height, int albedoFormat, AtlasMaterials materials) {
@@ -59,8 +75,8 @@ final class AtlasAnimations {
         this.atlas = atlas;
         this.texture = texture;
         this.albedoFormat = albedoFormat;
-        emission = materials.emission();
-        indicators = materials.animatedIndicators();
+        emission = materials == null ? 0L : materials.emission();
+        indicators = materials == null ? Map.of() : materials.animatedIndicators();
         this.width = width;
         this.height = height;
         this.targetWidth = targetWidth;
@@ -78,13 +94,49 @@ final class AtlasAnimations {
                 ? GLSMQueries.glGetInteger(GL_TEXTURE_BINDING_2D)
                 : glGetInteger(GL_TEXTURE_BINDING_2D);
         if (bound != atlas) return;
+        recordValidated(argb, width, height, x, y, (int) pixels);
+    }
+
+    void recordChecked(int[] argb, int width, int height, int x, int y) {
+        if (texture == 0 || failed || argb == null || width <= 0 || height <= 0
+                || x < 0 || y < 0 || x > this.width - width || y > this.height - height) return;
+        long pixels = (long) width * height;
+        if (pixels > argb.length || pixels > MAX_BYTES / Integer.BYTES || !containsUsedCell(x, y, width, height)) return;
+        recordValidated(argb, width, height, x, y, (int) pixels);
+    }
+
+    private void recordValidated(int[] argb, int width, int height, int x, int y, int pixels) {
         long key = AtlasMaterials.tileKey(x, y);
+        var fingerprint = fingerprint(argb, width, height, pixels);
         Region previous = pending.get(key);
         int previousBytes = previous == null ? 0 : previous.argb().length * Integer.BYTES;
-        int bytes = (int) pixels * Integer.BYTES;
+        if (fingerprint.equals(lastUploaded.get(key))) {
+            if (previous != null) {
+                pending.remove(key);
+                pendingBytes -= previousBytes;
+            }
+            skippedDuplicateUpdates++;
+            return;
+        }
+        if (previous != null && fingerprint.equals(previous.fingerprint())) {
+            skippedDuplicateUpdates++;
+            return;
+        }
+        int bytes = pixels * Integer.BYTES;
         if (pendingBytes - previousBytes + bytes > MAX_BYTES) return;
-        pending.put(key, new Region(x, y, width, height, Arrays.copyOf(argb, (int) pixels)));
+        pending.put(key, new Region(x, y, width, height, Arrays.copyOf(argb, pixels), fingerprint));
         pendingBytes += bytes - previousBytes;
+    }
+
+    private static TileFingerprint fingerprint(int[] argb, int width, int height, int pixels) {
+        long h1 = 0xcbf29ce484222325L ^ (((long) width << 32) | (height & 0xffffffffL));
+        long h2 = 0x9e3779b97f4a7c15L ^ pixels;
+        for (int i = 0; i < pixels; i++) {
+            long v = argb[i] & 0xffffffffL;
+            h1 = (h1 ^ v) * 0x100000001b3L;
+            h2 = Long.rotateLeft(h2 ^ (v * 0x9e3779b97f4a7c15L), 27) + 0x94d049bb133111ebL;
+        }
+        return new TileFingerprint(width, height, h1, h2);
     }
 
     void collectCells(ByteBuffer vertices, int count, BitSet cells) {
@@ -131,11 +183,37 @@ final class AtlasAnimations {
         return false;
     }
 
+    private ByteBuffer ensureScratch(ByteBuffer current, int required) {
+        if (current != null && current.capacity() >= required) {
+            current.clear();
+            return current;
+        }
+        if (current != null) freer.accept(current);
+        return allocator.apply(Math.max(required, MIN_SCRATCH_BYTES));
+    }
+
     void flush() {
         if (pending.isEmpty()) return;
-        var pixels = MemoryUtil.memAlloc(pendingBytes);
-        ByteBuffer indicatorPixels = null;
         try {
+            int totalPixelBytes = 0;
+            int totalIndicatorBytes = 0;
+            for (var item : pending.entrySet()) {
+                var region = item.getValue();
+                int dstX = (int) ((long) region.x() * targetWidth / width);
+                int dstY = (int) ((long) region.y() * targetHeight / height);
+                int dstWidth = targetWidth == width ? region.width()
+                        : Math.max(1, (int) ((long) (region.x() + region.width()) * targetWidth / width) - dstX);
+                int dstHeight = targetHeight == height ? region.height()
+                        : Math.max(1, (int) ((long) (region.y() + region.height()) * targetHeight / height) - dstY);
+                totalPixelBytes += dstWidth * dstHeight * Integer.BYTES;
+                var indicator = emission == 0 ? null : indicators.get(item.getKey());
+                if (indicator != null && region.width() == indicator.sourceWidth() && region.height() == indicator.sourceHeight()) {
+                    totalIndicatorBytes += indicator.width() * indicator.height() * Integer.BYTES;
+                }
+            }
+            pixelScratch = ensureScratch(pixelScratch, totalPixelBytes);
+            if (totalIndicatorBytes > 0) indicatorScratch = ensureScratch(indicatorScratch, totalIndicatorBytes);
+
             var patches = new ArrayList<TexturePatch>(pending.size());
             var emissivePatches = new ArrayList<TexturePatch>();
             int offset = 0;
@@ -156,7 +234,7 @@ final class AtlasAnimations {
                 patch.height = dstHeight;
                 patch.format = albedoFormat;
                 patch.rowPitch = dstWidth * Integer.BYTES;
-                patch.pixelData = pixels.slice(offset, bytes).order(ByteOrder.LITTLE_ENDIAN);
+                patch.pixelData = pixelScratch.slice(offset, bytes).order(ByteOrder.LITTLE_ENDIAN);
                 if (dstWidth == region.width() && dstHeight == region.height()) {
                     for (int argb : region.argb()) {
                         // The atlas was created from RGBA bytes. Vanilla submits packed ARGB pixels.
@@ -176,9 +254,9 @@ final class AtlasAnimations {
                 offset += bytes;
                 var indicator = emission == 0 ? null : indicators.get(item.getKey());
                 if (indicator != null && region.width() == indicator.sourceWidth() && region.height() == indicator.sourceHeight()) {
-                    if (indicatorPixels == null) indicatorPixels = MemoryUtil.memAlloc(pendingBytes);
                     int emissionBytes = indicator.width() * indicator.height() * Integer.BYTES;
-                    var emissivePatch = indicatorPatch(region, indicator, indicatorPixels.slice(emissionOffset, emissionBytes));
+                    var emissivePatch = indicatorPatch(region, indicator,
+                            indicatorScratch.slice(emissionOffset, emissionBytes));
                     emissivePatches.add(emissivePatch);
                     emissionOffset += emissionBytes;
                 }
@@ -194,15 +272,16 @@ final class AtlasAnimations {
                 emissiveEntry.patches = emissivePatches.toArray(TexturePatch[]::new);
                 update.entries = new TextureBatchEntry[]{entry, emissiveEntry};
             }
-            api.updateTextureFromMemory(update);
+            uploader.accept(update);
+            for (var item : pending.entrySet()) {
+                lastUploaded.put(item.getKey(), item.getValue().fingerprint());
+            }
             if (updates == 0) LogManager.getLogger("RTXRemixGTNH").info("RTX Remix updated animated block atlas texels.");
             updates += patches.size();
         } catch (RuntimeException | LinkageError error) {
             failed = true;
             LogManager.getLogger("RTXRemixGTNH").warn("RTX Remix block atlas updates are unavailable.", error);
         } finally {
-            MemoryUtil.memFree(pixels);
-            MemoryUtil.memFree(indicatorPixels);
             pending.clear();
             pendingBytes = 0;
         }
@@ -234,12 +313,26 @@ final class AtlasAnimations {
         emission = 0;
         indicators = Map.of();
         pending.clear();
+        lastUploaded.clear();
         inUse.clear();
+        if (pixelScratch != null) {
+            freer.accept(pixelScratch);
+            pixelScratch = null;
+        }
+        if (indicatorScratch != null) {
+            freer.accept(indicatorScratch);
+            indicatorScratch = null;
+        }
         pendingBytes = 0;
         updates = 0;
+        skippedDuplicateUpdates = 0;
     }
 
     long updatedRegions() { return updates; }
 
-    private record Region(int x, int y, int width, int height, int[] argb) {}
+    long skippedDuplicateUpdates() { return skippedDuplicateUpdates; }
+
+    private record TileFingerprint(int width, int height, long hashA, long hashB) {}
+
+    private record Region(int x, int y, int width, int height, int[] argb, TileFingerprint fingerprint) {}
 }

@@ -691,7 +691,7 @@ final class TerrainComposite implements AutoCloseable {
                 }
                 return down && up;
             }
-            bool recoverGlassEdge(ivec2 pixel, vec3 physical, float traced, inout vec2 tracedUv) {
+            bool recoverGlassEdge(ivec2 pixel, vec2 physical, float traced, inout vec2 tracedUv) {
                 if ((!fullyCoveredTerrain && !(partialTerrain && physical.g > 0.5))
                         || !repairEdges || !surface(traced) || traced >= physical.r) return false;
                 ivec2 size = textureSize(terrainDepth, 0);
@@ -708,7 +708,7 @@ final class TerrainComposite implements AutoCloseable {
                     vec2 ray = (rayCenter + offsets[index]) / vec2(raySize);
                     if (any(lessThan(ray, vec2(0))) || any(greaterThan(ray, vec2(1)))) continue;
                     ivec2 neighbor = clamp(ivec2(remixUv(ray) * vec2(size)), ivec2(0), size - 1);
-                    vec3 nearby = texelFetch(waterMask, neighbor, 0).rgb;
+                    vec2 nearby = texelFetch(waterMask, neighbor, 0).rg;
                     if (nearby.g != physical.g || !surface(nearby.r) || !depthMatches(nearby.r, physical.r, 0.0)) continue;
                     if (!writtenColor(ray)) continue;
                     float hit = hostDepthFromRemix(texture(remixDepth, ray).r);
@@ -716,8 +716,10 @@ final class TerrainComposite implements AutoCloseable {
                     if (physical.g > 1.5) {
                         float background = texelFetch(beforeLateDepth, neighbor, 0).r;
                         if (!clearGlassInFront(nearby.r, background)
-                                || !visibleClearGlass(neighbor, nearby.r, nearby.b, hit, background)
-                                || !visibleClearGlass(pixel, physical.r, physical.b, hit,
+                                || !visibleClearGlass(neighbor, nearby.r,
+                                        texelFetch(terrainPreviewDepth, neighbor, 0).r, hit, background)
+                                || !visibleClearGlass(pixel, physical.r,
+                                        texelFetch(terrainPreviewDepth, pixel, 0).r, hit,
                                         texelFetch(beforeLateDepth, pixel, 0).r)) continue;
                     } else if (!surface(visiblePhysicalSurface(neighbor, nearby.r, true))) continue;
                     // Sample the verified glass ray. A foreground ray at this pixel has no proven glass color.
@@ -730,7 +732,8 @@ final class TerrainComposite implements AutoCloseable {
                 if (enclosedCutoutForeground(pixel, size, traced)) {
                     if (partialTerrain && !fullyCoveredTerrain && !sectionOwnsColor(traced, uv, true)) return false;
                     if (physical.g > 1.5) {
-                        return visibleClearGlass(pixel, physical.r, physical.b, physical.r,
+                        return visibleClearGlass(pixel, physical.r,
+                                texelFetch(terrainPreviewDepth, pixel, 0).r, physical.r,
                                 texelFetch(beforeLateDepth, pixel, 0).r);
                     }
                     return true;
@@ -1059,12 +1062,13 @@ final class TerrainComposite implements AutoCloseable {
                 }
                 if (deferredWater || hasGlass) {
                     ivec2 pixel = ivec2(gl_FragCoord.xy);
-                    vec3 physical = texelFetch(waterMask, pixel, 0).rgb;
+                    vec2 physical = texelFetch(waterMask, pixel, 0).rg;
                     if (hasGlass && physical.g > 1.5) {
                         float background = texelFetch(beforeLateDepth, pixel, 0).r;
                         // The physical mask does not contain opaque terrain or entities.
                         if (clearGlassInFront(physical.r, background)) {
-                            if (!visibleClearGlass(pixel, physical.r, physical.b, traced, background)
+                            if (!visibleClearGlass(pixel, physical.r,
+                                    texelFetch(terrainPreviewDepth, pixel, 0).r, traced, background)
                                     && !recoverGlassEdge(pixel, physical, traced, tracedUv)) discard;
                             color = vec4(applyAerialPerspective(readRemixColor(tracedUv), viewDepth(physical.r)), 1.0);
                             gl_FragDepth = texelFetch(terrainDepth, pixel, 0).r;
@@ -1872,6 +1876,14 @@ final class TerrainComposite implements AutoCloseable {
 
     boolean hasDepthOnlyTerrainPreview(CompositeDepthFrame.Target target) {
         return terrainPreview == TerrainPreview.DEPTH_ONLY && terrainPreviewDepth(target) != 0;
+    }
+
+    boolean hasCoveredTerrainPreview() {
+        return terrainPreview != TerrainPreview.UNVERIFIED && terrainPreviewTarget != null;
+    }
+
+    boolean hasCoveredTerrainPreview(CompositeDepthFrame.Target target) {
+        return terrainPreview != TerrainPreview.UNVERIFIED && terrainPreviewDepth(target) != 0;
     }
 
     enum WorldOutput { HYBRID, CHECK_ALPHA, DIRECT_IF_COVERED, EARLY_PASS0 }

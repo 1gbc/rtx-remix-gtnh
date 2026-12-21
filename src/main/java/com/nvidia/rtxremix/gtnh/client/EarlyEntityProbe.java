@@ -42,13 +42,15 @@ import org.joml.Matrix4fc;
 
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
-import java.util.Iterator;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /** Predict current poses, but learn ownership only from a matching ordinary Angelica draw. */
 final class EarlyEntityProbe {
     private static final float SCALE = 1f / 16;
     private static final float EPSILON = 0.001f;
-    private static final int LIMIT = 128;
+    static final int LIMIT = 128;
+    private static final int MAX_INSPECT = 512;
     private static final boolean EXTENDED = Boolean.getBoolean("rtxremix.gtnh.pass0ExtendedOwners");
 
     private static final class Batch {
@@ -227,10 +229,10 @@ final class EarlyEntityProbe {
         return (MathHelper.sin(phase) + 1) * amplitude;
     }
 
-    boolean inspectTiles(World world, SceneCamera camera, Iterator<TileEntity> candidates) {
+    boolean inspectTiles(World world, SceneCamera camera, Consumer<Predicate<TileEntity>> candidates, int modelLimit) {
         var renderer = CeleritasWorldRenderer.getInstanceOrNull();
         if (renderer == null || renderer.getWorld() != world) return false;
-        tiles.collect(candidates, LIMIT, tile -> {
+        tiles.collect(candidates, modelLimit, MAX_INSPECT, tile -> {
             if (tile.isInvalid() || tile.getWorldObj() != world) return BlockEntityCandidates.Kind.UNKNOWN;
             double distance = tile.getDistanceFrom(camera.renderX(), camera.renderY(), camera.renderZ());
             if (BlockEntityCandidates.outsideDispatchRange(distance, tile.getMaxRenderDistanceSquared())) {

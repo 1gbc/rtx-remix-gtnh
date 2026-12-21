@@ -182,6 +182,9 @@ public final class TerrainScene {
         entityLights.draw(game, camera, partialTicks, atlas == null ? null : atlas.pbr);
     }
 
+    public void setMaxBlockLights(int maxLights) { lights.setMaxLights(maxLights); }
+    public int maxBlockLights() { return lights.maxLights(); }
+
     public long waterCameraMedium() { return waterMaterial.cameraMedium(); }
 
     public void recordExplosion(World world, double x, double y, double z, float strength) {

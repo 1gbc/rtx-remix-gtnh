@@ -96,8 +96,10 @@ final class RenderOwnershipProbe {
                 verifyReconstructedEdge();
                 verifyPartialTerrainColorOwnership();
                 verifyClearGlassWithPendingTerrain();
-                verifyClearCenterPass1GlassOverGlass(false);
-                verifyClearCenterPass1GlassOverGlass(true);
+                verifyClearCenterPass1GlassOverGlass(false, TerrainComposite.TerrainPreview.DEPTH_ONLY);
+                verifyClearCenterPass1GlassOverGlass(true, TerrainComposite.TerrainPreview.DEPTH_ONLY);
+                verifyClearCenterPass1GlassOverGlass(true, TerrainComposite.TerrainPreview.COVERED_WITH_COLOR);
+                verifyReusedRg32fClearGlassLivePreviewDepth();
                 verifyDarkNightWaterAlphaDelta();
                 verifyEntityOwnershipShading();
                 verifyWeatherRefraction();
@@ -507,11 +509,12 @@ final class RenderOwnershipProbe {
         }
     }
 
-    private static void verifyClearCenterPass1GlassOverGlass(boolean translucentDepthOnly) {
+    private static void verifyClearCenterPass1GlassOverGlass(boolean translucentDepthOnly,
+            TerrainComposite.TerrainPreview preview) {
         int framebuffer = glCreateFramebuffers();
         int hostColor = texture(GL_RGBA8), hostDepth = texture(GL_DEPTH_COMPONENT32F);
         int rtxColor = texture(GL_RGBA8), rtxDepth = texture(GL_R32F);
-        int physical = texture(GL_RGBA32F), fallback = texture(GL_R32F);
+        int physical = texture(GL_RG32F), fallback = texture(GL_R32F);
         glNamedFramebufferTexture(framebuffer, GL_COLOR_ATTACHMENT0, hostColor, 0);
         glNamedFramebufferTexture(framebuffer, GL_DEPTH_ATTACHMENT, hostDepth, 0);
         glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
@@ -526,7 +529,8 @@ final class RenderOwnershipProbe {
             Arrays.fill(opaque, HOST_BACKGROUND);
             colors(hostColor, opaque);
             depths(hostDepth, before);
-            composite.captureTerrainPreview(target, true);
+            composite.captureTerrainPreview(target, preview);
+            require(composite.hasCoveredTerrainPreview(target), "covered preview is active for " + preview);
             require(composite.checkpointLateRaster(target), "stacked Pass 1 glass checkpoint");
             composite.captureDeferredTranslucency(target, false, false);
 
@@ -566,30 +570,93 @@ final class RenderOwnershipProbe {
             Arrays.fill(fallbackDepth, 1f);
             fallbackDepth[3] = 0.75f;
             depths(fallback, fallbackDepth);
-            var mask = stack.mallocFloat(WIDTH * 4);
+            var mask = stack.mallocFloat(WIDTH * 2);
             for (int x = 0; x < WIDTH; x++) {
-                if (x <= 5) mask.put(GLASS).put(1f).put(1f).put(1f);
-                else if (x == 6) mask.put(WATER).put(0f).put(1f).put(1f);
-                else mask.put(1f).put(0f).put(1f).put(1f);
+                if (x <= 5) mask.put(GLASS).put(1f);
+                else if (x == 6) mask.put(WATER).put(0f);
+                else mask.put(1f).put(0f);
             }
-            glTextureSubImage2D(physical, 0, 0, 0, WIDTH, 1, GL_RGBA, GL_FLOAT, mask.flip());
+            glTextureSubImage2D(physical, 0, 0, 0, WIDTH, 1, GL_RG, GL_FLOAT, mask.flip());
             var state = new TerrainComposite.DeferredTranslucency(physical, fallback, true, true, true,
                     new CameraInfoParameterizedEXT(), 0, 0, translucentDepthOnly);
             require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
                     0, 0, null, true, true, state, false), "stacked Pass 1 glass composite");
-            require(readColor(0) == RTX, "clear-center Pass 1 glass over stained glass keeps RTX (" + translucentDepthOnly + ")");
-            require(readColor(1) == RTX, "clear-center Pass 1 glass over stained glass against sky keeps RTX (" + translucentDepthOnly + ")");
+            require(readColor(0) == RTX, "clear-center Pass 1 glass over stained glass keeps RTX (" + preview + ", " + translucentDepthOnly + ")");
+            require(readColor(1) == RTX, "clear-center Pass 1 glass over stained glass against sky keeps RTX (" + preview + ", " + translucentDepthOnly + ")");
             require(readColor(2) == hostAfterPass, "closer host Pass 1 depth in front of glass still preserves host");
             require(readColor(3) == hostAfterPass, "fallback Pass 1 block behind clear-center glass still preserves host");
             require(readColor(4) == HOST_OVERLAY, "late overlay over stacked Pass 1 glasses still preserves host");
             require(readColor(5) == hostAfterPass, "foreground RTX hit before stacked Pass 1 glasses still preserves host");
             require(readColor(6) == hostAfterPass, "water keeps strict host depth match");
             require(glGetError() == GL_NO_ERROR, "stacked Pass 1 glass OpenGL error");
-            System.out.println("PASS clear-center Pass 1 glass over stained glass (depthOnly=" + translucentDepthOnly + ")");
+            System.out.println("PASS clear-center Pass 1 glass over stained glass (preview=" + preview
+                    + ", depthOnly=" + translucentDepthOnly + ")");
         } finally {
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             glDeleteFramebuffers(framebuffer);
             glDeleteTextures(new int[]{hostColor, hostDepth, rtxColor, rtxDepth, physical, fallback});
+        }
+    }
+
+    private static void verifyReusedRg32fClearGlassLivePreviewDepth() {
+        int framebuffer = glCreateFramebuffers();
+        int hostColor = texture(GL_RGBA8), hostDepth = texture(GL_DEPTH_COMPONENT32F);
+        int rtxColor = texture(GL_RGBA8), rtxDepth = texture(GL_R32F);
+        int physical = texture(GL_RG32F);
+        glNamedFramebufferTexture(framebuffer, GL_COLOR_ATTACHMENT0, hostColor, 0);
+        glNamedFramebufferTexture(framebuffer, GL_DEPTH_ATTACHMENT, hostDepth, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+        glViewport(0, 0, WIDTH, 1);
+        try (var stack = stackPush(); var composite = new TerrainComposite(new CompositeDepthFrame<>())) {
+            var target = TerrainComposite.currentTarget(framebuffer, WIDTH, 1);
+            require(target != null, "rg32f clear glass target");
+            var mask = stack.mallocFloat(WIDTH * 2);
+            for (int x = 0; x < WIDTH; x++) mask.put(CLEAR).put(2f);
+            glTextureSubImage2D(physical, 0, 0, 0, WIDTH, 1, GL_RG, GL_FLOAT, mask.flip());
+            var camera = new CameraInfoParameterizedEXT();
+            int[] host = new int[WIDTH];
+            int[] rtx = new int[WIDTH];
+            Arrays.fill(host, HOST_BACKGROUND);
+            Arrays.fill(rtx, RTX);
+            colors(rtxColor, rtx);
+            float[] hits = new float[WIDTH];
+            Arrays.fill(hits, 0.92f);
+            depths(rtxDepth, hits);
+
+            // Frame 1: clear glass in front of opaque wall at 0.90 -> RTX refracts cleanly using live terrainPreviewDepth.
+            float[] depthFrame1 = new float[WIDTH];
+            Arrays.fill(depthFrame1, OPAQUE);
+            colors(hostColor, host);
+            depths(hostDepth, depthFrame1);
+            composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.COVERED_WITH_COLOR);
+            require(composite.checkpointLateRaster(target), "rg32f frame1 checkpoint");
+            var state = new TerrainComposite.DeferredTranslucency(physical, 0, true, true, false, camera, 0, 0);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    0, 0, null, true, true, state, false), "rg32f frame1 draw");
+            require(readColor(0) == RTX, "reused RG32F clear glass composite displays RTX on frame 1");
+
+            // Frame 2: same unchanged RG32F mask, but host terrain preview depth changes on pixel 0 and an entity
+            // replaces depth on pixel 1 -> live terrainPreviewDepth detects the entity while keeping pixel 0 RTX.
+            float[] depthFrame2 = new float[WIDTH];
+            Arrays.fill(depthFrame2, 0.85f);
+            colors(hostColor, host);
+            depths(hostDepth, depthFrame2);
+            composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.COVERED_WITH_COLOR);
+            depthFrame2[1] = 0.65f; // uncaptured entity behind clear glass (0.50) and in front of terrain (0.85)
+            host[1] = HOST_OVERLAY;
+            depths(hostDepth, depthFrame2);
+            colors(hostColor, host);
+            require(composite.checkpointLateRaster(target), "rg32f frame2 checkpoint");
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    0, 0, null, true, true, state, false), "rg32f frame2 draw");
+            require(readColor(0) == RTX, "reused RG32F clear glass follows updated live terrainPreviewDepth");
+            require(readColor(1) == HOST_OVERLAY, "reused RG32F clear glass preserves uncaptured entity behind glass");
+            require(glGetError() == GL_NO_ERROR, "rg32f clear glass OpenGL error");
+            System.out.println("PASS reused RG32F clear glass reads live terrainPreviewDepth");
+        } finally {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(framebuffer);
+            glDeleteTextures(new int[]{hostColor, hostDepth, rtxColor, rtxDepth, physical});
         }
     }
 
@@ -1821,28 +1888,33 @@ final class RenderOwnershipProbe {
                     "camera translation redraws even when its projection matrix is unchanged");
 
             try (var stack = stackPush()) {
-                var rgba = stack.mallocFloat(4);
-                for (float background : new float[] {0.3f, 0.8f}) {
-                    glClearTexImage(preview, 0, GL_DEPTH_COMPONENT, GL_FLOAT, new float[] {background});
-                    int clear = mask.renderPhysicalTranslucency(64, 32, camera, List.of(), List.of(), glass, preview, false);
-                    glGetTextureSubImage(clear, 0, 32, 16, 0, 1, 1, 1, GL_RGBA, GL_FLOAT, rgba);
-                    require(rgba.get(1) == 2f && rgba.get(2) == background && mask.reusedTranslucentMasks() == 2,
-                            "clear glass always samples the current host depth, even when its texture name is unchanged");
-                }
+                var rg = stack.mallocFloat(2);
+                int firstClear = mask.renderPhysicalTranslucency(64, 32, camera, List.of(), List.of(), glass, preview, false);
+                require(glGetTextureLevelParameteri(firstClear, 0, GL_TEXTURE_INTERNAL_FORMAT) == GL_RG32F,
+                        "clear glass uses the 64-bit RG32F surface mask");
+                glGetTextureSubImage(firstClear, 0, 32, 16, 0, 1, 1, 1, GL_RG, GL_FLOAT, rg);
+                require(rg.get(0) < 1f && rg.get(1) == 2f && mask.reusedTranslucentMasks() == 2,
+                        "clear glass writes depth and surface class 2.0");
+                int reusedClear = mask.renderPhysicalTranslucency(64, 32, camera, List.of(), List.of(), glass, preview, false);
+                require(reusedClear == firstClear && mask.reusedTranslucentMasks() == 3,
+                        "stationary clear glass reuses the RG32F mask while TerrainComposite reads live preview depth");
+                int noClear = mask.renderPhysicalTranslucency(64, 32, camera, List.of(), List.of(), glass, 0, false);
+                require(noClear == 0 && mask.reusedTranslucentMasks() == 3,
+                        "disabling preview depth skips clear glass instead of returning the cached clear-glass mask");
             }
             int water = mask.renderWater(64, 32, camera, glass, true);
             for (int i = 0; i < 2; i++) require(mask.renderWater(64, 32, camera, glass, true) == water,
                     "stationary water reuses the depth-only texture");
-            require(mask.reusedTranslucentMasks() == 4, "water-only mask also reuses immediately on stationary frames");
+            require(mask.reusedTranslucentMasks() == 5, "water-only mask also reuses immediately on stationary frames");
             int resized = mask.renderWater(32, 16, camera, glass, true);
             require(glGetTextureLevelParameteri(resized, 0, GL_TEXTURE_WIDTH) == 32
-                    && mask.reusedTranslucentMasks() == 4, "viewport resize invalidates the cache");
+                    && mask.reusedTranslucentMasks() == 5, "viewport resize invalidates the cache");
             require(glGetError() == GL_NO_ERROR, "translucent mask cache OpenGL state");
         } finally {
             glDeleteTextures(preview);
             glDeleteBuffers(buffer);
         }
-        System.out.println("PASS translucent mask reuse, geometry and camera invalidation, and current clear-glass depth");
+        System.out.println("PASS translucent mask reuse (including RG32F clear glass), geometry and camera invalidation");
     }
 
     private static void verifyDistantWaterMaskReuse() {

@@ -420,3 +420,10 @@ DLSS 地形轮廓处理兼容同帧实体形状附件和延后水面，保留形
 128 的方块实体限制约束的是需提前验证的模型。GT 普通机器经世界归属、精确分派器和 IMTERenderer 检验后不占该额度。仍在分派范围内的未知渲染器和 SectionBuiltBlockEntity 保留宿主绘制。动态和无限边界不使用静态视锥排除。无效对象、候选溢出和不完整配对均保守回退。普通实体仍使用原有的全世界检查及数量上限。
 
 降低内部分辨率时，透明地形继续保留宿主深度。原有 DH 低分辨率提前提交限制、水下及自定义天空条件继续生效。2.9.3 的 Angelica 2.2.46、LWJGL3ify 3.1.0、GTNHLib 0.11.58 通过编译和单测，未启动完整 2.9.3 整合包。
+
+## 2026-12-22 · 大型基地帧率优化开关与兼容性（`gemini/base-fps-optimization`）
+
+- **方块面光合并与上限**：默认启用同平面面光源合并（`-Drtxremix.gtnh.mergeBlockLights=false` 可退回逐格面光），小尺寸灯笼与微方块面光保持独立不合并；默认方块光源上限由 `768` 调整为 `384`（`LAMP_FACE` 上限 `128`），并可在 `/rtx` → 光照页通过「方块光源上限」在 `128/256/384/512/768` 间实时调节（若启动参数显式指定 `-Drtxremix.gtnh.maxBlockLights=...` 则在玩家未于菜单修改前优先沿用该参数）。
+- **间接光反弹下限与 DLSS 档位**：取消自定义预设下 `rtx.pathMinBounces=3` 的硬编码，默认回落至 `1`（允许 Russian Roulette 提前终止，可通过 `-Drtxremix.gtnh.minIndirectBounces=<n>` 覆写）；`/rtx` → 画质页开放 `1`/`2` 反弹上限及 DLSS `超级性能` 档位。
+- **`COVERED_WITH_COLOR` 只写深度与 `GL_RG32F` 清玻璃复用**：基地因存在 TESR 保留地形颜色时，仍可开启透明层与已捕获实体/箱子只写深度；当 vanilla DH 宿主渐变生效（`distantTerrain && !separateDistantLayers()`）时自动保持透明层宿主颜色以确保远水雾化一致。`-Drtxremix.gtnh.angelicaTranslucentDepthOnly=false`、`-Drtxremix.gtnh.angelicaEntityDepthOnly=false`、`-Drtxremix.gtnh.reuseTranslucentMasks=false` 均可逐项回退。
+- **验证状态**：329/329 JVM 单测、RTX 5070 OpenGL 4.5 离屏 `RenderOwnershipProbe`（含 `GL_RG32F` 清玻璃掩码复用与 `COVERED_WITH_COLOR` 只写深度透明合成）及 `NightCutoutProbe`（224/224）全项通过；用户实际大型 GTNH 基地帧率与观感待实机复核。
