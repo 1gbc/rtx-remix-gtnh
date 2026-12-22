@@ -12,14 +12,12 @@ import static org.lwjgl.sdl.SDLVideo.*;
 final class OffscreenResizeWindow {
     final long hwnd;
     private final long window;
-    private int width;
-    private int height;
+    private final Size size;
 
     private OffscreenResizeWindow(long window, long hwnd, int width, int height) {
         this.window = window;
         this.hwnd = hwnd;
-        this.width = width;
-        this.height = height;
+        size = new Size(width, height);
     }
 
     static OffscreenResizeWindow create(int width, int height) {
@@ -37,16 +35,46 @@ final class OffscreenResizeWindow {
     }
 
     boolean resize(int width, int height) {
-        if (this.width == width && this.height == height) return false;
-        // A refused size should not trigger a new SDL request on every frame.
-        this.width = width;
-        this.height = height;
-        MainThreadExec.runOnMainThread(() -> {
-            if (!SDL_SetWindowSize(window, width, height) || !SDL_SyncWindow(window)) {
-                throw new IllegalStateException(SDL_GetError());
-            }
-        });
+        if (!size.request(width, height, size.retrying ? System.nanoTime() : 0L)) return false;
+        try {
+            MainThreadExec.runOnMainThread(() -> {
+                if (!SDL_SetWindowSize(window, width, height) || !SDL_SyncWindow(window)) {
+                    throw new IllegalStateException(SDL_GetError());
+                }
+            });
+        } catch (RuntimeException | LinkageError error) {
+            size.failed(width, height, System.nanoTime());
+            throw error;
+        }
+        size.confirm(width, height);
         return true;
+    }
+
+    // Sync can fail after Set succeeded. The previous size is then no longer certain.
+    static final class Size {
+        private int width, height;
+        private boolean retrying;
+        private long retryAt;
+
+        Size(int width, int height) { confirm(width, height); }
+
+        boolean request(int width, int height, long now) {
+            if (width <= 0 || height <= 0) return false;
+            return this.width != width || this.height != height || (retrying && now - retryAt >= 0);
+        }
+
+        void failed(int width, int height, long now) {
+            this.width = width;
+            this.height = height;
+            retryAt = now + 1_000_000_000L;
+            retrying = true;
+        }
+
+        void confirm(int width, int height) {
+            this.width = width;
+            this.height = height;
+            retrying = false;
+        }
     }
 
     void destroy() {

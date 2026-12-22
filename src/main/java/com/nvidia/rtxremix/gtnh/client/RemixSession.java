@@ -1939,6 +1939,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     void beforeWindowChange() {
         pass0Target = null;
+        directTerrainCoverage = null;
+        retainedTerrainColorForDirectOutput = false;
+        stagedEntities = false;
+        outputWidth = outputHeight = traceWidth = traceHeight = 0;
         composite.discardTerrainPreview();
         visibleSkyOpacity = 0f;
         if (SAME_FRAME_SCENE) {
@@ -1949,20 +1953,25 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             if (DIAGNOSTICS) RemixClient.LOG.info("RTX Remix released the pending frame before changing the window.");
             worldFrame.discardPendingFrame();
         }
+        // A resized swapchain may reuse a handle. Require a fresh marker before early handoff.
+        interop.invalidateColorMarker();
     }
 
     void presentFrame(Minecraft game) {
         if (!nativePresent) return;
         var framebuffer = game.getFramebuffer();
         worldFrame.presentWindow(canPresent(game), () -> interop.copyFromFramebuffer(framebuffer.framebufferObject,
-                framebuffer.framebufferWidth, framebuffer.framebufferHeight));
+                framebuffer.framebufferWidth, framebuffer.framebufferHeight,
+                directOutputExperiment && !directOutputFailed));
     }
 
     private void presentNativeFrame(boolean interopAcquired, boolean showWindow) {
         if (interopAcquired) {
-            if (directOutputExperiment && !directOutputFailed) {
+            if (directOutputExperiment && !directOutputFailed && interop.getTexture() != 0) {
                 try {
-                    interop.markColorOutputUnwritten();
+                    // Successful window transfers already marked the image inside the blit scope.
+                    if (!showWindow) interop.markColorOutputUnwritten();
+                    if (!interop.colorOutputMarked()) directOutputFailed = true;
                 } catch (RuntimeException | LinkageError error) {
                     directOutputFailed = true;
                     RemixClient.LOG.warn("RTX direct output cannot mark the shared image. Using hybrid output.", error);
