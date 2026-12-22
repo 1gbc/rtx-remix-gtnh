@@ -919,3 +919,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
   5. **零分配方块实体遍历与动态图集帧去重（C/E 类）**：`CeleritasTerrainCoverage.visitBlockEntities` 直接遍历 `getSectionsWithGlobalEntities()`（优先快速短路）与 `ChunkRenderList.sectionsWithEntitiesIterator()`，消除 `blockEntityIterator()` 每帧列表/迭代器分配；`tryAngelicaPass0` 先校验 `emptyTranslucency` / 实体上限与 DH 渐变条件，`checkBackground`-only 以 `modelLimit=0` 与 `MAX_INSPECT=512` 立即短路；`BasicMachinePass` 缓存 `Class<?>` 指针比对与 `MethodHandle`；`AtlasAnimations` 为每个图块引入 128 位像素指纹去重并复用离堆草稿缓冲区。
 - **Required Differences**　上游 1.21.1 整帧直出无需宿主透明/实体只写深度与 `GeometryDepthMask`；GTNH 1.7.10 仍需宿主回退与混合合成，因此所有优化均保留原宿主检查点、遮挡与回退不变量。
 - **Tests**　329/329 JVM 单测（新增 `BlockLightsTest`、`GraphicsSettingsTest`、`BlockEntityCandidatesTest`、`AtlasAnimationsTest` 共 5 项）、RTX 5070 离屏 `RenderOwnershipProbe`（含 `GL_RG32F` 无色玻璃掩码复用、`COVERED_WITH_COLOR` 只写深度透明合成、复用掩码实时读取 `terrainPreviewDepth`）及 `NightCutoutProbe`（224/224）全项 PASS。实机大型基地帧率对照待用户验证。
+
+## 2026-12-22 · Angelica 区块覆盖表复用
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `9ead8c2b959d5f12287f2120dc237d29a19b179f`（相对配对源码 `bf4d8711020e01953bed13fa0eb13122ae79190e` 只改安装器和测试），发布 Runtime `2555bbc3` / API 0.19.0。公开 NVIDIAGameWorks/dxvk-remix `a437ee8c763e95442150ef28d39077a7bd6b866a`，GTNewHorizons/Angelica 2.2.43 `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`，GT5-Unofficial 5.09.54.265 `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`。
+- **Reference Files** 上游 `renderer-core/src/com/nvidia/rtxremix/minecraft/terrain/ChunkManager.java#draw`、`versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/RemixRenderer.java#submitFrame,presentHostFrame`、`gl/GlInterop.java#waitForVk,signalDone`。公开 Runtime `documentation/GpuResidentScene.md`、`src/dxvk/rtx_render/rtx_remix_api.cpp#remixapi_DrawInstance,remixapi_Present`。Angelica `src/main/java/com/gtnewhorizons/angelica/rendering/celeritas/CeleritasWorldRenderer.java#drawChunkLayer`。
+- **Porting Strategy** E 类兼容。保留官方驻留场景、提交和同步。1.21.1 整帧呈现没有 1.7.10 用于判定宿主颜色归属的列位图。只在已有 `TerrainComposite.setSectionColorCoverage` 写入点按内容去重。
+- **Required Differences** `RemixSession.collectSectionColorCoverage` 每帧仍检查版本与可见性。表含就绪和待上传两套位，原地复用，按对象或相机缓存会漏掉异步发布。每个合成器持有最后一次上传的 64 KiB 副本，逐字相等时跳过写入，仍更新视点与网格原点。未来取消混合归属表时一并移除。
+- **Tests** 329 项 JVM 测试、RTX 5070 `RenderOwnershipProbe`（含相同位图重定位、待上传转就绪与复用）、`NightCutoutProbe` 224 项。游戏测量条件见 BENCHMARKS。

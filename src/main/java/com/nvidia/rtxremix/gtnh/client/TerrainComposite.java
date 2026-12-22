@@ -6,6 +6,8 @@ import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 
+import java.util.Arrays;
+
 import static org.lwjgl.opengl.GL11.GL_ALPHA_TEST;
 import static org.lwjgl.opengl.GL45C.*;
 
@@ -1392,7 +1394,7 @@ final class TerrainComposite implements AutoCloseable {
     private int cachedColorHeight;
     private int cachedColorTexture;
     private int sectionBuffer;
-    private int sectionBufferLength;
+    private int[] uploadedSectionColumns;
     private int sectionTexture;
     private int rasterColor;
     private int beforeLateColor;
@@ -1845,14 +1847,19 @@ final class TerrainComposite implements AutoCloseable {
         cachedColorTexture = 0;
     }
 
-    void setSectionColorCoverage(SectionColorCoverage sections, CameraInfoParameterizedEXT camera, int originX, int originZ) {
+    /** Returns whether the GPU column buffer changed. The camera and grid origin are always current. */
+    boolean setSectionColorCoverage(SectionColorCoverage sections, CameraInfoParameterizedEXT camera, int originX, int originZ) {
         int[] columns = sections.columns();
         if (sectionBuffer == 0) sectionBuffer = glCreateBuffers();
-        if (sectionBufferLength != columns.length) {
+        // The grid is rebuilt in place. Compare its bits, including pending sections, rather than
+        // assuming a stationary camera means no terrain publication happened this frame.
+        boolean changed = !Arrays.equals(uploadedSectionColumns, columns);
+        if (uploadedSectionColumns == null) {
             glNamedBufferData(sectionBuffer, columns, GL_STREAM_DRAW);
-            sectionBufferLength = columns.length;
-        } else {
+            uploadedSectionColumns = columns.clone();
+        } else if (changed) {
             glNamedBufferSubData(sectionBuffer, 0, columns);
+            System.arraycopy(columns, 0, uploadedSectionColumns, 0, columns.length);
         }
         if (sectionTexture == 0) {
             sectionTexture = glCreateTextures(GL_TEXTURE_BUFFER);
@@ -1863,6 +1870,7 @@ final class TerrainComposite implements AutoCloseable {
         glProgramUniform3i(program, sectionGrid, sections.firstX() - (originX >> 4),
                 sections.firstZ() - (originZ >> 4), SectionColorCoverage.SIZE);
         partialTerrainReady = true;
+        return changed;
     }
 
     int terrainPreviewDepth(CompositeDepthFrame.Target target) {

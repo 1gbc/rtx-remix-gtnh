@@ -427,3 +427,7 @@ DLSS 地形轮廓处理兼容同帧实体形状附件和延后水面，保留形
 - **间接光反弹下限与 DLSS 档位**：取消自定义预设下 `rtx.pathMinBounces=3` 的硬编码，默认回落至 `1`（允许 Russian Roulette 提前终止，可通过 `-Drtxremix.gtnh.minIndirectBounces=<n>` 覆写）；`/rtx` → 画质页开放 `1`/`2` 反弹上限及 DLSS `超级性能` 档位。
 - **`COVERED_WITH_COLOR` 只写深度与 `GL_RG32F` 清玻璃复用**：基地因存在 TESR 保留地形颜色时，仍可开启透明层与已捕获实体/箱子只写深度；当 vanilla DH 宿主渐变生效（`distantTerrain && !separateDistantLayers()`）时自动保持透明层宿主颜色以确保远水雾化一致。`-Drtxremix.gtnh.angelicaTranslucentDepthOnly=false`、`-Drtxremix.gtnh.angelicaEntityDepthOnly=false`、`-Drtxremix.gtnh.reuseTranslucentMasks=false` 均可逐项回退。
 - **验证状态**：329/329 JVM 单测、RTX 5070 OpenGL 4.5 离屏 `RenderOwnershipProbe`（含 `GL_RG32F` 清玻璃掩码复用与 `COVERED_WITH_COLOR` 只写深度透明合成）及 `NightCutoutProbe`（224/224）全项通过；用户实际大型 GTNH 基地帧率与观感待实机复核。
+
+### 2026-12-22 · Angelica 覆盖表
+
+内容相同的 128×128 R32UI 表复用现有缓冲。任一就绪位或待上传位变化都触发更新，包括静止视角。保持 Forge、DH、透明回退、DLSS、光照和 Runtime 配置。

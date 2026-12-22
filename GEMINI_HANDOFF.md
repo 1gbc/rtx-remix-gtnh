@@ -681,3 +681,7 @@ Codex 在 codex/dh-recovery 上完成多对象与低分辨率提前接管，尚�
 2. 核对 `BlockEntityCandidates` 对出界、未知、区段预建、普通 GT 机器和箱子的分流。复测多方块机器、动态 TESR、自定义渲染距离及跨区段双箱更换半箱。验证同帧加载列表与渲染器列表不一致时不会越过真实 TESR。
 3. 核对 `ChunkManager.opaqueStatus` 不会把带光学资产的区段交给 Pass 0，提交后仍检验所有者、版本、网格和附件。特别检查延迟透明、DH 淡入及未建立条件查询的回退。实际 GPU 写入只在测试包采样，正式包没有新增同步读取。
 4. 保持相同时间、镜头和视距，先记录宿主颜色、深度与条件批次，再比较关闭插帧的帧时间。保留改动前后的原始序列，勿将候选次数直接解释成 GPU 成功数。
+
+### Codex 2026-12-22 · codex/frame-pacing
+
+基于 `gemini/base-fps-optimization`，独立重编译与 Test SHA-256 一致。请复核 `setSectionColorCoverage` 在重定位、待上传位变化、DH 与透明物同屏时的行为。保留所有权判定和每帧 fallback，尚未合入主线。

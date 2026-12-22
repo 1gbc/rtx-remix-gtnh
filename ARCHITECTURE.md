@@ -271,3 +271,7 @@ EarlyEntityProbe 按模型的实际部件列表计算发布总数。池化数组
 Angelica 的 solid 和 cutout_mipped 共享一次提前提交机会。CeleritasTerrainDrawMixin 传入当前渲染器的 blockEntityIterator，EarlyEntityProbe 在同帧将候选归为已裁剪、仅地形、待验证模型或未知。BlockEntityCandidates 只保留待核对的模型，帧开始和失效时清空。距离取调度器的插值坐标及每个对象的上限。对静态对象，区段和缓存包围盒必须同时不可见才能靠视野排除。Viewport 使用六个 double 的最小和最大坐标重载。全局对象也在检查范围内。
 
 完整覆盖且无潜在混合绘制时，可取消因方块实体预留的地形颜色和局部覆盖表。混合场景仍绘制宿主深度并保留后续透明合成。完全通过提前提交的场景继续用 GL_QUERY_WAIT_INVERTED 为本帧宿主地形和匹配的模型批次提供 GPU 回退。提前提交消耗了捕获但未建立查询时直接执行完整宿主绘制。客户端没有增加同步查询或跨帧可见性缓存。
+
+### 2026-12-22 · 宿主覆盖表
+
+`TerrainComposite` 记录自身 GL 缓冲区最后收到的列位图。摄像机、眼点和网格原点仍独立逐帧绑定，区块可见性与资源就绪判定仍在当前帧完成。

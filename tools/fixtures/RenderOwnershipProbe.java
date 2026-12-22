@@ -2564,7 +2564,9 @@ final class RenderOwnershipProbe {
             sections.mark(1008, 0, -1024, true);
             sections.mark(1024, 0, -1024, false);
             composite.captureTerrainPreview(target, false);
-            composite.setSectionColorCoverage(sections, camera, 1024, -1024);
+            require(composite.setSectionColorCoverage(sections, camera, 0, 0), "initial section buffer upload");
+            require(!composite.setSectionColorCoverage(sections, camera, 1024, -1024),
+                    "rebasing updates uniforms without resending identical section bits");
             background[4] = HOST_OVERLAY;
             colors(hostColor, background);
             require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
@@ -2744,7 +2746,10 @@ final class RenderOwnershipProbe {
             sections.mark(-64, 0, 96, true);
             sections.mark(-80, 0, 80, true);
             colors(hostColor, background);
-            composite.setSectionColorCoverage(sections, camera, 0, 0);
+            require(composite.setSectionColorCoverage(sections, camera, 0, 0),
+                    "a pending-to-ready transition updates the in-place grid");
+            require(!composite.setSectionColorCoverage(sections, camera, 0, 0),
+                    "stationary scene reuses the updated section buffer");
             require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
                     0, 0, null, false, true, null, false), "ready skyline neighbor");
             require(readColor(4) == RTX_SHADOW, "a confirmed neighbor restores plane recovery");
