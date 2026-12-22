@@ -261,6 +261,39 @@ class BlockLightsTest {
     }
 
     @Test
+    void filteredAccentsStillFollowCameraAtBothRangeBoundaries() {
+        var lights = new BlockLights(null);
+        var u = new org.joml.Vector3f(1, 0, 0);
+        var v = new org.joml.Vector3f(0, 1, 0);
+        var n = new org.joml.Vector3f(0, 0, -1);
+        var indicator = new BlockLights.Lamp(20, 64, 0, 0.25f, 0.25f, u, v, n, 2, 3, 4).source();
+        var panel = new BlockLights.Source(64, 64, 0, 15, BlockLights.Emitter.LAMP_FACE, 2, true,
+                new BlockLights.Lamp(64, 64, 0, 1, 1, u, v, n, 10, 11, 12), null, 2);
+        var farBlock = new BlockLights.Source(100, 64, 0, 15, BlockLights.Emitter.GLOWSTONE_FACE, 2, true,
+                new BlockLights.Lamp(100, 64, 0, 1, 1, u, v, n, 10, 11, 12), null, 2);
+        var accents = List.of(indicator, panel, panel);
+        for (int x : new int[] {0, 2, 4, 0, 2, 0}) {
+            assertTrue(lights.beginFrame(x, 64, 0, 0, 0));
+            lights.gather(accents);
+            lights.gather(List.of(farBlock));
+            lights.draw();
+            assertEquals(x == 0 ? 1 : 3, lights.activeCount());
+            assertEquals(x == 0 ? 0 : 1, lights.indicatorCount());
+            assertFalse(lights.beginFrame(x + 1, 64, 0, 0, 0));
+        }
+        assertEquals(5, lights.reconcileCount());
+        lights.invalidate();
+        assertTrue(lights.beginFrame(0, 64, 0, 0, 0));
+        lights.gather(accents);
+        lights.draw();
+        assertEquals(0, lights.activeCount());
+        assertTrue(lights.beginFrame(2, 64, 0, 0, 0));
+        lights.gather(accents);
+        lights.draw();
+        assertEquals(2, lights.activeCount());
+    }
+
+    @Test
     void skipsCameraRegatherWhenAllLightsFitBudgetAndHandlesNegativeCells() {
         var lights = new BlockLights(null);
         var torchA = new BlockLights.Source(-64, 64, -128, 14, BlockLights.Emitter.TORCH, 5, false);

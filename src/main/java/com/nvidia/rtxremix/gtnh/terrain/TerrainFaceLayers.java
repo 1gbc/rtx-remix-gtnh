@@ -106,6 +106,7 @@ final class TerrainFaceLayers {
             var original = ByteBuffer.wrap(prepared.data()).order(ByteOrder.nativeOrder());
             int quadCount = original.remaining() / QUAD_BYTES;
             var fixtures = new ModLampColors.Fixture[quadCount];
+            int ae2Count = 0;
             for (int quad = 0; quad < quadCount; quad++) {
                 int first = quad * QUAD_BYTES;
                 ModLampColors.Fixture fixture = null;
@@ -127,8 +128,9 @@ final class TerrainFaceLayers {
                         }
                     }
                 }
-                if (fixture == null && faces != null && faces[quad] != null) {
-                    fixture = ae2Fixture(original, first, faces[quad], ae2Power);
+                if (faces != null && faces[quad] != null) {
+                    ae2Count++;
+                    if (fixture == null) fixture = ae2Fixture(original, first, faces[quad], ae2Power);
                 }
                 fixtures[quad] = fixture == null ? source.emission() : fixture;
             }
@@ -137,7 +139,7 @@ final class TerrainFaceLayers {
             quads.set(0, quadCount);
             var data = prepared.data();
             if (faces != null) {
-                var seen = new HashSet<ByteBuffer>();
+                var seen = new ExactQuads(original, ae2Count);
                 var stacks = new HashMap<Face, Integer>();
                 ByteBuffer moved = null;
                 for (int quad = 0; quad < quadCount; quad++) {
@@ -152,7 +154,7 @@ final class TerrainFaceLayers {
                             && ae2Power.state(power, original, first) != Ae2FaceLighting.State.UNRELATED;
                     if (!controllerOverlay && !driveSlot && !driveLed && ae2.cableLayer() == 0
                             && !(layer == TerrainScene.Layer.CUTOUT && ae2.stack())) continue;
-                    if (!seen.add(original.slice(first, QUAD_BYTES))) {
+                    if (!seen.add(first)) {
                         quads.clear(quad);
                         continue;
                     }
@@ -452,22 +454,56 @@ final class TerrainFaceLayers {
 
     static int removeIdenticalQuads(ByteBuffer vertices, int count) {
         int quads = count / 4;
-        var seen = new HashSet<ByteBuffer>();
+        if (quads < 2) return count;
+        var seen = new ExactQuads(vertices, quads);
         var retained = new BitSet(quads);
         // Inspect the original data before compacting it. Different textures or vertex colors are ordered overlays.
         for (int quad = 0; quad < quads; quad++) {
-            if (seen.add(vertices.slice(quad * QUAD_BYTES, QUAD_BYTES))) retained.set(quad);
+            if (seen.add(quad * QUAD_BYTES)) retained.set(quad);
         }
         if (retained.cardinality() == quads) return count;
-        var source = vertices.duplicate();
         int write = 0;
         for (int quad = retained.nextSetBit(0); quad >= 0; quad = retained.nextSetBit(quad + 1)) {
             int first = quad * QUAD_BYTES;
-            if (first != write) vertices.put(write, source, first, QUAD_BYTES);
+            if (first != write) vertices.put(write, vertices, first, QUAD_BYTES);
             write += QUAD_BYTES;
         }
         vertices.limit(write);
         return write / STRIDE;
+    }
+
+    /** Index offsets into the unmodified input. Equal hashes still require identical vertex bytes. */
+    private static final class ExactQuads {
+        private final ByteBuffer vertices;
+        private final int[] offsets;
+
+        ExactQuads(ByteBuffer vertices, int maxQuads) {
+            this.vertices = vertices;
+            // Round up to a power of two with at least one empty slot per candidate.
+            offsets = new int[Integer.highestOneBit(Math.max(1, maxQuads - 1)) << 2];
+        }
+
+        boolean add(int first) {
+            long hash = 0;
+            for (int i = first; i < first + QUAD_BYTES; i += Long.BYTES) {
+                hash = Long.rotateLeft(hash ^ vertices.getLong(i), 13) * 0x9e3779b97f4a7c15L;
+            }
+            int mask = offsets.length - 1;
+            int slot = Long.hashCode(hash) & mask;
+            while (offsets[slot] != 0) {
+                if (sameBytes(first, offsets[slot] - 1)) return false;
+                slot = (slot + 1) & mask;
+            }
+            offsets[slot] = first + 1;
+            return true;
+        }
+
+        private boolean sameBytes(int first, int other) {
+            for (int i = 0; i < QUAD_BYTES; i += Long.BYTES) {
+                if (vertices.getLong(first + i) != vertices.getLong(other + i)) return false;
+            }
+            return true;
+        }
     }
 
     static void separate(ByteBuffer vertices, int count) {

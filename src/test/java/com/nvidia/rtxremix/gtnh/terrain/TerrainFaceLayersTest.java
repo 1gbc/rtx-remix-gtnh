@@ -21,6 +21,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 
@@ -184,6 +185,60 @@ class TerrainFaceLayersTest {
             else bytes.putFloat(offset + 4, 0.5f);
         }
         return bytes.array();
+    }
+
+    @Test
+    void looksUpEachEligibleQuadOnceEvenWhenAnOverlayPrecedesItsBase() {
+        var stone = new AtlasMaterials.DecalSprite(new Sprite(0.25f), 0, 0, 16, 16, false);
+        var ore = new AtlasMaterials.DecalSprite(new Sprite(0.50f), 16, 0, 32, 16, true);
+        for (var format : TerrainVertexFormat.values()) {
+            var matched = side(format, 3, 0.51f, false);
+            var reversed = side(format, 3, 0.51f, true);
+            var missing = side(format, 3, 0.80f, false);
+            var data = ByteBuffer.allocate(3 * matched.length).put(matched).put(reversed).put(missing).array();
+            var before = data.clone();
+            var machine = new TerrainSurface(format, TerrainScene.Layer.MACHINE, data);
+            var base = new TerrainSurface(format, TerrainScene.Layer.SOLID, side(format, 3, 0.26f, false));
+            var prepared = machine.prepare();
+            var glass = new TerrainSurface(format, TerrainScene.Layer.STAINED_GLASS, matched);
+            int[] lookups = {0};
+            var split = TerrainDecals.split(List.of(machine, prepared, base, glass), null, null, (u, v) -> {
+                lookups[0]++;
+                return u < 0.3f ? stone : u < 0.55f ? ore : null;
+            });
+            assertEquals(4, lookups[0], format.name());
+            assertEquals(5, split.size());
+            assertArrayEquals(ByteBuffer.allocate(2 * matched.length).put(reversed).put(missing).array(),
+                    split.get(0).data());
+            assertEquals(TerrainScene.Layer.DECAL, split.get(1).layer());
+            assertArrayEquals(matched, split.get(1).data());
+            assertSame(prepared, split.get(2));
+            assertSame(base, split.get(3));
+            assertSame(glass, split.get(4));
+            assertArrayEquals(before, data);
+        }
+    }
+
+    @Test
+    void rejectsTruncatedSurfaceBeforeRoutingAnyQuads() {
+        for (var format : TerrainVertexFormat.values()) {
+            var bytes = Arrays.copyOf(side(format, 1, 0.51f, false), 4 * format.stride + 1);
+            var partial = new TerrainSurface(format, TerrainScene.Layer.CUTOUT, bytes);
+            assertThrows(IllegalArgumentException.class,
+                    () -> TerrainDecals.split(List.of(partial), null, null, (u, v) -> null));
+        }
+    }
+
+    @Test
+    void reusesReadOnlyBytesWhenEveryQuadInASurfaceBecomesADecal() {
+        for (var format : TerrainVertexFormat.values()) {
+            var base = new TerrainSurface(format, TerrainScene.Layer.GRASS_BLOCK, side(format, 1, 0.26f, false));
+            var overlay = new TerrainSurface(format, TerrainScene.Layer.CUTOUT, side(format, 1, 0.51f, false));
+            var result = TerrainDecals.split(List.of(base, overlay), new Sprite(0.25f), new Sprite(0.50f));
+            assertSame(base, result.get(0));
+            assertEquals(TerrainScene.Layer.DECAL, result.get(1).layer());
+            assertSame(overlay.data(), result.get(1).data());
+        }
     }
 
     @Test
@@ -654,6 +709,46 @@ class TerrainFaceLayersTest {
         assertTrue(vertices.getFloat(4 * stride + 8) > 3f);
         assertEquals(3f, vertices.getFloat(8 * stride + 8));
         assertEquals(3f, vertices.getFloat(12 * stride + 8));
+    }
+
+    @Test
+    void exactDedupKeepsFirstOccurrenceAndComparesEveryByteEvenAfterAGap() {
+        int quadBytes = 4 * HardcodedVertex.STRIDE;
+        var expected = ByteBuffer.allocate((quadBytes + 1) * quadBytes);
+        var input = ByteBuffer.allocate(3 * expected.capacity());
+        for (int i = -1; i < quadBytes; i++) {
+            var bytes = new byte[quadBytes];
+            if (i != -1) bytes[i] = (byte) 0x80;
+            input.put(bytes).put(bytes);
+            expected.put(bytes);
+        }
+        for (int i = quadBytes; i >= 0; i--) input.put(expected.array(), i * quadBytes, quadBytes);
+        for (var backing : List.of(ByteBuffer.allocateDirect(input.capacity() + 2), ByteBuffer.allocate(input.capacity() + 2))) {
+            for (var order : List.of(ByteOrder.LITTLE_ENDIAN, ByteOrder.BIG_ENDIAN)) {
+                backing.put(0, (byte) 7).put(backing.capacity() - 1, (byte) 9);
+                var vertices = backing.slice(1, input.capacity()).order(order).put(input.array()).flip();
+                int count = TerrainFaceLayers.removeIdenticalQuads(vertices, vertices.remaining() / HardcodedVertex.STRIDE);
+                assertEquals(expected.capacity() / HardcodedVertex.STRIDE, count);
+                assertEquals(0, vertices.position());
+                assertEquals(order, vertices.order());
+                assertEquals(expected.capacity(), vertices.limit());
+                assertEquals(-1, vertices.mismatch(expected.rewind()));
+                assertEquals(7, backing.get(0));
+                assertEquals(9, backing.get(backing.capacity() - 1));
+            }
+        }
+    }
+
+    @Test
+    void keepsBothWindingsOfACutoutAndOnlyDropsTheIdenticalCopy() {
+        int stride = HardcodedVertex.STRIDE;
+        var data = ByteBuffer.allocateDirect(24 * stride).order(ByteOrder.nativeOrder());
+        for (int i = 0; i < 6; i++) quad(data, i * 4, 0, i >= 4 ? 1.5f : 1, (i & 1) == 0 ? 1 : -1);
+        data.putFloat(12 * stride + 24, 0.25f);
+        var expected = ByteBuffer.allocate(20 * stride)
+                .put(data.slice(0, 8 * stride)).put(data.slice(12 * stride, 12 * stride)).flip();
+        assertEquals(20, TerrainFaceLayers.removeIdenticalQuads(data, 24));
+        assertEquals(-1, data.mismatch(expected));
     }
 
     @Test

@@ -85,12 +85,11 @@ final class AtlasMaterials implements AutoCloseable {
             Integer.getInteger("rtxremix.gtnh.pomMinSpriteSize", DEFAULT_MIN_POM_SPRITE_SIZE)));
     private final RemixTextureStore textures;
     private final Map<Long, IndicatorTile> animatedIndicators = new HashMap<>();
-    private static final int ATLAS_CELL = 32;
-    private final Map<Long, List<LampSprite>> lamps = new HashMap<>();
-    private final Map<Long, List<FoliageSprite>> foliage = new HashMap<>();
-    private final Map<Long, List<DecalSprite>> decalSprites = new HashMap<>();
-    private final Map<Long, List<Ae2Sprite>> ae2Sprites = new HashMap<>();
-    private final Map<Long, List<SpriteBounds>> sssSprites = new HashMap<>();
+    private final AtlasSpriteIndex<LampSprite> lamps = new AtlasSpriteIndex<>();
+    private final AtlasSpriteIndex<FoliageSprite> foliage = new AtlasSpriteIndex<>();
+    private final AtlasSpriteIndex<DecalSprite> decalSprites = new AtlasSpriteIndex<>();
+    private final AtlasSpriteIndex<Ae2Sprite> ae2Sprites = new AtlasSpriteIndex<>();
+    private final AtlasSpriteIndex<SpriteBounds> sssSprites = new AtlasSpriteIndex<>();
     private boolean hasSpriteDecals;
     private final Map<IIcon, BlockLightColor.Sample> lightColors = new IdentityHashMap<>();
     private int atlasWidth;
@@ -473,28 +472,14 @@ final class AtlasMaterials implements AutoCloseable {
     }
 
     LampSprite lampSpriteAt(float u, float v) {
-        float x = u * atlasWidth;
-        float y = v * atlasHeight;
-        var cell = lamps.get(tileKey((int) (x / ATLAS_CELL), (int) (y / ATLAS_CELL)));
-        if (cell != null) {
-            for (var sprite : cell) {
-                if (x >= sprite.left() && x < sprite.right() && y >= sprite.top() && y < sprite.bottom()) {
-                    return sprite;
-                }
-            }
-        }
-        return null;
+        return lamps.at(u * atlasWidth, v * atlasHeight);
     }
 
     private void indexLamps(TextureAtlasSprite sprite, List<IndicatorLamp> sources, EmissionMask mask) {
         int left = sprite.getOriginX(), top = sprite.getOriginY();
         int right = left + sprite.getIconWidth(), bottom = top + sprite.getIconHeight();
         var entry = new LampSprite(left, top, right, bottom, sources, mask);
-        for (int y = top / ATLAS_CELL; y <= (bottom - 1) / ATLAS_CELL; y++) {
-            for (int x = left / ATLAS_CELL; x <= (right - 1) / ATLAS_CELL; x++) {
-                lamps.computeIfAbsent(tileKey(x, y), key -> new ArrayList<>()).add(entry);
-            }
-        }
+        lamps.add(entry, atlasWidth, atlasHeight);
     }
 
     static TerrainScene.Layer foliageLayer(String domain, String path) {
@@ -515,56 +500,28 @@ final class AtlasMaterials implements AutoCloseable {
         int left = sprite.getOriginX(), top = sprite.getOriginY();
         int right = left + sprite.getIconWidth(), bottom = top + sprite.getIconHeight();
         var entry = new FoliageSprite(left, top, right, bottom, layer);
-        for (int y = top / ATLAS_CELL; y <= (bottom - 1) / ATLAS_CELL; y++) {
-            for (int x = left / ATLAS_CELL; x <= (right - 1) / ATLAS_CELL; x++) {
-                foliage.computeIfAbsent(tileKey(x, y), key -> new ArrayList<>()).add(entry);
-            }
-        }
+        foliage.add(entry, atlasWidth, atlasHeight);
     }
 
     TerrainScene.Layer foliageAt(float u, float v) {
-        float x = u * atlasWidth;
-        float y = v * atlasHeight;
-        var cell = foliage.get(tileKey((int) (x / ATLAS_CELL), (int) (y / ATLAS_CELL)));
-        if (cell != null) {
-            for (var sprite : cell) {
-                if (x >= sprite.left() && x < sprite.right() && y >= sprite.top() && y < sprite.bottom()) {
-                    return sprite.layer();
-                }
-            }
-        }
-        return null;
+        var sprite = foliage.at(u * atlasWidth, v * atlasHeight);
+        return sprite == null ? null : sprite.layer();
     }
 
-    private record FoliageSprite(int left, int top, int right, int bottom, TerrainScene.Layer layer) {}
+    private record FoliageSprite(int left, int top, int right, int bottom, TerrainScene.Layer layer) implements AtlasSpriteIndex.Region {}
 
-    private record SpriteBounds(int left, int top, int right, int bottom) {}
+    private record SpriteBounds(int left, int top, int right, int bottom) implements AtlasSpriteIndex.Region {}
 
     private void indexSssSprite(TextureAtlasSprite sprite) {
         int left = sprite.getOriginX(), top = sprite.getOriginY();
         int right = left + sprite.getIconWidth(), bottom = top + sprite.getIconHeight();
         if (left < 0 || top < 0 || right <= left || bottom <= top) return;
         var entry = new SpriteBounds(left, top, right, bottom);
-        for (int y = top / ATLAS_CELL; y <= (bottom - 1) / ATLAS_CELL; y++) {
-            for (int x = left / ATLAS_CELL; x <= (right - 1) / ATLAS_CELL; x++) {
-                sssSprites.computeIfAbsent(tileKey(x, y), key -> new ArrayList<>()).add(entry);
-            }
-        }
+        sssSprites.add(entry, atlasWidth, atlasHeight);
     }
 
     boolean hasAuthoredSssAt(float u, float v) {
-        if (sssThickness == 0 || sssSprites.isEmpty()) return false;
-        float x = u * atlasWidth;
-        float y = v * atlasHeight;
-        var cell = sssSprites.get(tileKey((int) (x / ATLAS_CELL), (int) (y / ATLAS_CELL)));
-        if (cell != null) {
-            for (var sprite : cell) {
-                if (x >= sprite.left() && x < sprite.right() && y >= sprite.top() && y < sprite.bottom()) {
-                    return true;
-                }
-            }
-        }
-        return false;
+        return sssThickness != 0 && sssSprites.at(u * atlasWidth, v * atlasHeight) != null;
     }
 
     private void indexDecalSprite(TextureAtlasSprite sprite, ResourceLocation id, ByteBuffer albedo) {
@@ -576,11 +533,7 @@ final class AtlasMaterials implements AutoCloseable {
         if (kind == DecalKind.NONE) return;
         boolean overlay = kind == DecalKind.OVERLAY;
         var entry = new DecalSprite(sprite, x, y, right, bottom, overlay);
-        for (int row = y / ATLAS_CELL; row <= (bottom - 1) / ATLAS_CELL; row++) {
-            for (int col = x / ATLAS_CELL; col <= (right - 1) / ATLAS_CELL; col++) {
-                decalSprites.computeIfAbsent(tileKey(col, row), ignored -> new ArrayList<>()).add(entry);
-            }
-        }
+        decalSprites.add(entry, atlasWidth, atlasHeight);
         hasSpriteDecals |= overlay;
     }
 
@@ -735,25 +688,14 @@ final class AtlasMaterials implements AutoCloseable {
         int right = left + sprite.getIconWidth(), bottom = top + sprite.getIconHeight();
         if (left < 0 || top < 0 || left >= right || top >= bottom || right > atlasWidth || bottom > atlasHeight) return;
         var entry = new Ae2Sprite(left, top, right, bottom, face);
-        for (int row = top / ATLAS_CELL; row <= (bottom - 1) / ATLAS_CELL; row++) {
-            for (int col = left / ATLAS_CELL; col <= (right - 1) / ATLAS_CELL; col++) {
-                ae2Sprites.computeIfAbsent(tileKey(col, row), ignored -> new ArrayList<>()).add(entry);
-            }
-        }
+        ae2Sprites.add(entry, atlasWidth, atlasHeight);
     }
 
     boolean hasAe2Sprites() { return !ae2Sprites.isEmpty(); }
 
     Ae2Face ae2FaceAt(float u, float v) {
-        float x = u * atlasWidth, y = v * atlasHeight;
-        var cell = ae2Sprites.get(tileKey((int) (x / ATLAS_CELL), (int) (y / ATLAS_CELL)));
-        if (cell == null) return null;
-        for (var sprite : cell) {
-            if (x >= sprite.left() && x < sprite.right() && y >= sprite.top() && y < sprite.bottom()) {
-                return sprite.face();
-            }
-        }
-        return null;
+        var sprite = ae2Sprites.at(u * atlasWidth, v * atlasHeight);
+        return sprite == null ? null : sprite.face();
     }
 
     record Ae2Face(boolean stack, int level, boolean authored, Ae2FaceLighting.Power power, int cableLayer) {
@@ -761,23 +703,17 @@ final class AtlasMaterials implements AutoCloseable {
             this(stack, level, authored, power, 0);
         }
     }
-    private record Ae2Sprite(int left, int top, int right, int bottom, Ae2Face face) {}
+    private record Ae2Sprite(int left, int top, int right, int bottom, Ae2Face face) implements AtlasSpriteIndex.Region {}
 
     boolean hasSpriteDecals() { return hasSpriteDecals; }
 
     DecalSprite decalSpriteAt(float u, float v) {
-        float x = u * atlasWidth, y = v * atlasHeight;
-        var sprites = decalSprites.get(tileKey((int) (x / ATLAS_CELL), (int) (y / ATLAS_CELL)));
-        if (sprites == null) return null;
-        for (var sprite : sprites) {
-            if (x >= sprite.left() && x < sprite.right() && y >= sprite.top() && y < sprite.bottom()) return sprite;
-        }
-        return null;
+        return decalSprites.at(u * atlasWidth, v * atlasHeight);
     }
 
     enum DecalKind { NONE, OPAQUE_BASE, OVERLAY }
 
-    record DecalSprite(IIcon icon, int left, int top, int right, int bottom, boolean overlay) {}
+    record DecalSprite(IIcon icon, int left, int top, int right, int bottom, boolean overlay) implements AtlasSpriteIndex.Region {}
 
     private List<IndicatorLamp> measureLamps(TextureAtlasSprite sprite, ByteBuffer albedo, BufferedImage indicatorImage,
             EmissionMask emission) {
@@ -846,7 +782,7 @@ final class AtlasMaterials implements AutoCloseable {
     }
 
     record IndicatorLamp(float u, float v, float width, float height, float red, float green, float blue) {}
-    record LampSprite(int left, int top, int right, int bottom, List<IndicatorLamp> lamps, EmissionMask mask) {
+    record LampSprite(int left, int top, int right, int bottom, List<IndicatorLamp> lamps, EmissionMask mask) implements AtlasSpriteIndex.Region {
         boolean heatingCoil() { return mask == EmissionMask.HEATING_COIL; }
     }
 

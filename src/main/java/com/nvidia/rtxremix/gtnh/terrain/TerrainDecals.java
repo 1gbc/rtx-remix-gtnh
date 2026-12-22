@@ -8,6 +8,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.BitSet;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 
@@ -23,54 +24,68 @@ final class TerrainDecals {
         boolean grass = base != null && overlay != null;
         if (!grass && sprites == null) return sources;
         var grassBases = new HashSet<Face>();
-        var overlayFaces = new HashSet<Face>();
+        var overlays = new HashMap<Face, Boolean>();
         var corners = new Vector3f[]{new Vector3f(), new Vector3f(), new Vector3f(), new Vector3f()};
-        for (var source : sources) {
+        var batches = new Batch[sources.size()];
+        for (int i = 0; i < sources.size(); i++) {
+            var source = sources.get(i);
             if (!canHaveDecals(source)) continue;
-            var bytes = ByteBuffer.wrap(source.data()).order(ByteOrder.LITTLE_ENDIAN);
-            var format = source.format();
-            int quadBytes = 4 * format.stride;
-            for (int offset = 0; offset < bytes.limit(); offset += quadBytes) {
-                if (grass && usesSprite(bytes, format, offset, base)) {
-                    var face = face(bytes, format, offset, corners);
+            var batch = batches[i] = new Batch(source);
+            for (int quad = 0; quad < batch.quads; quad++) {
+                int offset = quad * batch.quadBytes;
+                if (grass && usesSprite(batch.bytes, batch.format, offset, base)) {
+                    var face = face(batch.bytes, batch.format, offset, corners);
                     if (face != null) grassBases.add(face);
                 }
-                if (sprites != null && isOverlay(bytes, format, offset, sprites)) {
-                    var face = face(bytes, format, offset, corners);
-                    if (face != null) overlayFaces.add(face);
+                if (sprites == null) continue;
+                var sprite = spriteAt(batch.bytes, batch.format, offset, sprites);
+                if (sprite == null) continue;
+                if (!sprite.overlay()) {
+                    if (batch.bases == null) batch.bases = new AtlasMaterials.DecalSprite[batch.quads];
+                    batch.bases[quad] = sprite;
+                } else if (usesSprite(batch.bytes, batch.format, offset, sprite.icon())) {
+                    var face = face(batch.bytes, batch.format, offset, corners);
+                    if (face == null) continue;
+                    if (batch.overlays == null) batch.overlays = new Face[batch.quads];
+                    batch.overlays[quad] = face;
+                    overlays.put(face, false);
                 }
             }
         }
-        var overlayBases = findOverlayBases(sources, sprites, overlayFaces, corners);
-        if (grassBases.isEmpty() && overlayBases.isEmpty()) return sources;
+        boolean matched = !overlays.isEmpty() && matchBases(batches, overlays, corners);
+        if (grassBases.isEmpty() && !matched) return sources;
 
         var result = new ArrayList<TerrainSurface>(sources.size());
-        for (var source : sources) {
-            if (!canHaveDecals(source)) {
+        for (int i = 0; i < sources.size(); i++) {
+            var source = sources.get(i);
+            var batch = batches[i];
+            if (batch == null || (grassBases.isEmpty() && batch.overlays == null)) {
                 result.add(source);
                 continue;
             }
-            var bytes = ByteBuffer.wrap(source.data()).order(ByteOrder.LITTLE_ENDIAN);
-            var format = source.format();
-            int quadBytes = 4 * format.stride;
-            int quads = bytes.limit() / quadBytes;
+            var format = batch.format;
+            int quadBytes = batch.quadBytes;
+            int quads = batch.quads;
             var decals = new BitSet();
             for (int quad = 0; quad < quads; quad++) {
                 int offset = quad * quadBytes;
-                boolean grassDecal = !grassBases.isEmpty() && usesSprite(bytes, format, offset, overlay)
-                        && grassBases.contains(face(bytes, format, offset, corners));
-                boolean spriteDecal = !overlayBases.isEmpty() && isOverlay(bytes, format, offset, sprites)
-                        && overlayBases.contains(face(bytes, format, offset, corners));
-                if (grassDecal || spriteDecal) {
-                    decals.set(quad);
-                }
+                boolean grassDecal = !grassBases.isEmpty() && usesSprite(batch.bytes, format, offset, overlay)
+                        && grassBases.contains(face(batch.bytes, format, offset, corners));
+                boolean spriteDecal = matched && batch.overlays != null && batch.overlays[quad] != null
+                        && overlays.get(batch.overlays[quad]);
+                if (grassDecal || spriteDecal) decals.set(quad);
             }
-            if (decals.isEmpty()) {
+            int count = decals.cardinality();
+            if (count == 0) {
                 result.add(source);
                 continue;
             }
-            byte[] retained = new byte[(quads - decals.cardinality()) * quadBytes];
-            byte[] separated = new byte[decals.cardinality() * quadBytes];
+            if (count == quads) {
+                result.add(new TerrainSurface(format, TerrainScene.Layer.DECAL, source.data()));
+                continue;
+            }
+            byte[] retained = new byte[(quads - count) * quadBytes];
+            byte[] separated = new byte[count * quadBytes];
             int retainedOffset = 0, decalOffset = 0;
             for (int quad = 0; quad < quads; quad++) {
                 if (decals.get(quad)) {
@@ -81,35 +96,43 @@ final class TerrainDecals {
                     retainedOffset += quadBytes;
                 }
             }
-            if (retained.length != 0) {
-                result.add(new TerrainSurface(format, source.layer(), retained, false, source.media()));
-            }
+            result.add(new TerrainSurface(format, source.layer(), retained, false, source.media()));
             result.add(new TerrainSurface(format, TerrainScene.Layer.DECAL, separated));
         }
         return result;
     }
 
-    private static HashSet<Face> findOverlayBases(List<TerrainSurface> sources, SpriteLookup sprites,
-            HashSet<Face> overlayFaces, Vector3f[] corners) {
-        var bases = new HashSet<Face>();
-        if (overlayFaces.isEmpty()) return bases;
-        for (var source : sources) {
-            if (!canHaveDecals(source)) continue;
-            var bytes = ByteBuffer.wrap(source.data()).order(ByteOrder.LITTLE_ENDIAN);
-            var format = source.format();
-            for (int offset = 0; offset < bytes.limit(); offset += 4 * format.stride) {
-                var sprite = spriteAt(bytes, format, offset, sprites);
-                if (sprite == null || sprite.overlay() || !usesSprite(bytes, format, offset, sprite.icon())) continue;
-                var face = face(bytes, format, offset, corners);
-                if (face != null && overlayFaces.contains(face)) bases.add(face);
-            }
+    // A base can arrive after its overlay in another capture batch. Stage sprite references only for this split.
+    private static final class Batch {
+        final ByteBuffer bytes;
+        final TerrainVertexFormat format;
+        final int quadBytes;
+        final int quads;
+        AtlasMaterials.DecalSprite[] bases;
+        Face[] overlays;
+
+        Batch(TerrainSurface source) {
+            bytes = ByteBuffer.wrap(source.data()).order(ByteOrder.LITTLE_ENDIAN);
+            format = source.format();
+            quadBytes = 4 * format.stride;
+            if (bytes.limit() % quadBytes != 0) throw new IllegalArgumentException("Incomplete terrain quad");
+            quads = bytes.limit() / quadBytes;
         }
-        return bases;
     }
 
-    private static boolean isOverlay(ByteBuffer bytes, TerrainVertexFormat format, int offset, SpriteLookup sprites) {
-        var sprite = spriteAt(bytes, format, offset, sprites);
-        return sprite != null && sprite.overlay() && usesSprite(bytes, format, offset, sprite.icon());
+    private static boolean matchBases(Batch[] batches, HashMap<Face, Boolean> overlays, Vector3f[] corners) {
+        boolean matched = false;
+        for (var batch : batches) {
+            if (batch == null || batch.bases == null) continue;
+            for (int quad = 0; quad < batch.quads; quad++) {
+                var sprite = batch.bases[quad];
+                int offset = quad * batch.quadBytes;
+                if (sprite == null || !usesSprite(batch.bytes, batch.format, offset, sprite.icon())) continue;
+                var face = face(batch.bytes, batch.format, offset, corners);
+                if (face != null && overlays.replace(face, true) != null) matched = true;
+            }
+        }
+        return matched;
     }
 
     private static AtlasMaterials.DecalSprite spriteAt(ByteBuffer bytes, TerrainVertexFormat format, int first,
@@ -186,5 +209,19 @@ final class TerrainDecals {
         AtlasMaterials.DecalSprite at(float u, float v);
     }
 
-    private record Face(int direction, float plane, float minA, float maxA, float minB, float maxB) {}
+    private record Face(int direction, float plane, float minA, float maxA, float minB, float maxB) {
+        @Override
+        public int hashCode() {
+            // Block-aligned floats share many low zero bits. Spread the coordinates before the map masks them.
+            int hash = mix(direction, plane);
+            hash = mix(hash, minA);
+            hash = mix(hash, maxA);
+            hash = mix(hash, minB);
+            return mix(hash, maxB);
+        }
+
+        private static int mix(int hash, float value) {
+            return Integer.rotateLeft(hash, 7) * 31 ^ Float.hashCode(value);
+        }
+    }
 }
