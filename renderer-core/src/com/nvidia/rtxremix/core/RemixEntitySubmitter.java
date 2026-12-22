@@ -44,7 +44,8 @@ public final class RemixEntitySubmitter<T> {
     private final List<Part<T>> captured = new ArrayList<>();
     private int capturedCount;
     private final List<DepthPart> submittedDepth = new ArrayList<>();
-    private final List<Matrix4f> depthPosePool = new ArrayList<>();
+    private final List<DepthPart> depthView = Collections.unmodifiableList(submittedDepth);
+    private final List<DepthPart> depthPool = new ArrayList<>();
     private final Map<MeshKey<T>, Resident> meshes = new HashMap<>();
     private final MeshKey<T> lookupKey = new MeshKey<>();
     private final Transform nativePose = new Transform();
@@ -132,30 +133,41 @@ public final class RemixEntitySubmitter<T> {
                 instances.retain(part.owner, part.slot, store::newInstance)
                         .show(resident.mesh, nativePose, part.category, resident.blend);
                 if (part.category == 0 && resident.depth != null) {
-                    Matrix4f depthPose;
-                    if (depthPoseUsed < depthPosePool.size()) {
-                        depthPose = depthPosePool.get(depthPoseUsed++);
-                    } else {
-                        depthPose = new Matrix4f();
-                        depthPosePool.add(depthPose);
-                        depthPoseUsed++;
+                    DepthPart depth = depthPoseUsed < depthPool.size() ? depthPool.get(depthPoseUsed) : null;
+                    if (depth == null || depth.geometry() != resident.depth
+                            || depth.originX() != part.originX || depth.originZ() != part.originZ) {
+                        depth = new DepthPart(resident.depth, new Matrix4f(), part.originX, part.originZ);
+                        if (depthPoseUsed < depthPool.size()) depthPool.set(depthPoseUsed, depth);
+                        else depthPool.add(depth);
                     }
-                    depthPose.set(part.pose);
-                    submittedDepth.add(new DepthPart(resident.depth, depthPose, part.originX, part.originZ));
+                    ((Matrix4f) depth.pose()).set(part.pose);
+                    submittedDepth.add(depth);
+                    depthPoseUsed++;
                 }
                 if (part.onPublished != null) part.onPublished.run();
                 resident.frame = frame;
                 submitted++;
             }
             instances.endFrame();
+            while (depthPool.size() > depthPoseUsed) depthPool.remove(depthPool.size() - 1);
             releaseUnusedMeshes();
             return submitted;
+        } catch (RuntimeException | LinkageError failure) {
+            // A failed owner or material must not leave stale depth or an open frame behind.
+            submittedDepth.clear();
+            depthPool.clear();
+            try {
+                instances.clear();
+            } catch (RuntimeException | LinkageError cleanup) {
+                if (cleanup != failure) failure.addSuppressed(cleanup);
+            }
+            throw failure;
         } finally {
             discardCapture();
         }
     }
 
-    public List<DepthPart> submittedDepth() { return Collections.unmodifiableList(submittedDepth); }
+    public List<DepthPart> submittedDepth() { return depthView; }
 
     private Resident mesh(T material, CapturedEntityGeometry geometry, Function<T, SurfaceBinding> resolveSurface) {
         lookupKey.set(material, geometry);
@@ -222,12 +234,14 @@ public final class RemixEntitySubmitter<T> {
     public void clearWorld() {
         discardCapture();
         submittedDepth.clear();
+        depthPool.clear();
         instances.clear();
     }
 
     /** Called after the shared mesh store has released its assets during a resource reload. */
     void forgetMeshes() {
         submittedDepth.clear();
+        depthPool.clear();
         var depths = meshes.values().stream()
                 .map(resident -> resident.depth)
                 .filter(depth -> depth != null)

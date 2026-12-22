@@ -17,6 +17,23 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class RemixEntitySubmitterTest {
     @Test
+    void failedResolutionLeavesTheNextFrameUsable() {
+        var materials = new RemixMaterialStore(info -> 1, handle -> {});
+        var meshes = new RemixMeshStore(new RecordingBackend(), materials, false);
+        try (var indices = new QuadIndexBuffer(ByteBuffer::allocateDirect, ignored -> {})) {
+            var uploader = new MeshUploader(indices, ByteBuffer::allocateDirect, ignored -> {});
+            var submitter = new RemixEntitySubmitter<String>(uploader, meshes);
+            var vertices = new CapturedEntityGeometry(ByteBuffer.allocate(4 * HardcodedVertex.STRIDE));
+            assertTrue(submitter.capture(new Object(), "unavailable", vertices, new Matrix4f(), 0, 0));
+            assertThrows(IllegalStateException.class, () -> submitter.publish(owner -> true, surface -> {
+                throw new IllegalStateException("unavailable texture");
+            }, 0, 0));
+            assertTrue(submitter.submittedDepth().isEmpty());
+            assertEquals(0, submitter.publish(owner -> true, key -> fail(), 0, 0));
+        }
+    }
+
+    @Test
     void submitsCapturedTriangleWithRemixWinding() {
         var backend = new RecordingBackend();
         backend.expectedVertices = 3;

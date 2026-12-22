@@ -2,6 +2,7 @@ package com.nvidia.rtxremix.core;
 
 import com.nvidia.rtxremix.HardcodedVertex;
 import com.nvidia.rtxremix.core.MeshUploader.Topology;
+import org.joml.Matrix4fc;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -59,6 +60,21 @@ public final class CapturedEntityGeometry {
         var output = ByteBuffer.wrap(tinted).order(ByteOrder.nativeOrder());
         for (int offset = 0; offset < tinted.length; offset += HardcodedVertex.STRIDE) output.putInt(offset + 32, color);
         return new CapturedEntityGeometry(tinted, topology);
+    }
+
+    /** Apply the current fixed-function UV transform without modifying a cached pose-independent mesh. */
+    public CapturedEntityGeometry withTextureTransform(Matrix4fc matrix) {
+        if (matrix.m03() != 0f || matrix.m13() != 0f || matrix.m33() != 1f) return null;
+        var transformed = vertices.clone();
+        var data = ByteBuffer.wrap(transformed).order(ByteOrder.nativeOrder());
+        for (int offset = 24; offset < transformed.length; offset += HardcodedVertex.STRIDE) {
+            float u = data.getFloat(offset), v = data.getFloat(offset + 4);
+            float x = matrix.m00() * u + matrix.m10() * v + matrix.m30();
+            float y = matrix.m01() * u + matrix.m11() * v + matrix.m31();
+            if (!Float.isFinite(x) || !Float.isFinite(y)) return null;
+            data.putFloat(offset, x).putFloat(offset + 4, y);
+        }
+        return new CapturedEntityGeometry(transformed, topology);
     }
 
     void write(ByteBuffer destination) { destination.put(vertices).flip(); }

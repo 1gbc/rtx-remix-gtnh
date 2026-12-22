@@ -15,6 +15,7 @@ import com.nvidia.rtxremix.core.CapturedEntityGeometry;
 import com.nvidia.rtxremix.core.EntitySurface;
 import com.nvidia.rtxremix.core.MeshUploader;
 import com.nvidia.rtxremix.core.MeshUploader.Topology;
+import com.nvidia.rtxremix.gtnh.client.LegacyEntityVertices.Primitive;
 import com.nvidia.rtxremix.core.RemixEntitySubmitter;
 import com.nvidia.rtxremix.core.RemixEntitySubmitter.SurfaceBinding;
 import com.nvidia.rtxremix.core.RendererScene;
@@ -53,7 +54,6 @@ import static org.lwjgl.opengl.GL11.GL_ALPHA_TEST_REF;
 import static org.lwjgl.opengl.GL11.GL_CURRENT_COLOR;
 import static org.lwjgl.opengl.GL11.GL_LIST_INDEX;
 import static org.lwjgl.opengl.GL11.GL_POLYGON_OFFSET_FILL;
-import static org.lwjgl.opengl.GL11.GL_QUADS;
 import static org.lwjgl.opengl.GL11.GL_STENCIL_TEST;
 import static org.lwjgl.opengl.GL45C.*;
 
@@ -72,6 +72,7 @@ final class WorldEntityCapture {
     private final boolean captureBlended;
     private final IntToLongFunction blockAtlasAlbedo;
     private final RemixEntitySubmitter<Surface> submitter;
+    private final LegacyEntityVertices.BatchCache batches = new LegacyEntityVertices.BatchCache();
     private final Map<ModelRenderer, ModelGeometry> models = new WeakHashMap<>();
     private final Map<Integer, Texture> textures = new HashMap<>();
     private final Map<Surface, SurfaceBinding> materials = new HashMap<>();
@@ -124,6 +125,13 @@ final class WorldEntityCapture {
         if (modelGeom.geometry == null) return false;
         int color = currentColor(angelica);
         var vertices = modelGeom.tinted(color);
+        if (angelica) {
+            var matrix = GLSMTextures.getTextures().getTextureUnitMatrix(0);
+            if (matrix != null && (matrix.properties() & Matrix4fc.PROPERTY_IDENTITY) == 0) {
+                vertices = vertices.withTextureTransform(matrix);
+                if (vertices == null) return false;
+            }
+        }
         if (!capturePart(owner, surface, vertices, source, camera, null)) return false;
         return allowDepthOnly && angelica && canDepthOnlyModelPart(owner, surface, vertices);
     }
@@ -142,8 +150,8 @@ final class WorldEntityCapture {
             Runnable onPublished) {
         if (!submitter.hasCaptureRoom() || !batch.remixGtnh$isDrawing() || !batch.remixGtnh$hasTexture()
                 || batch.remixGtnh$usedInts() == 0) return BatchCapture.NONE;
-        var topology = topology(batch.remixGtnh$primitive());
-        if (topology == null) return BatchCapture.NONE;
+        var primitive = Primitive.of(batch.remixGtnh$primitive());
+        if (primitive == null) return BatchCapture.NONE;
         // Building a display list or GTNHLib template can call draw without emitting a host draw.
         boolean angelica = RemixClient.angelicaLoaded();
         boolean recording = angelica ? GLStateManager.isRecordingDisplayList()
@@ -154,8 +162,10 @@ final class WorldEntityCapture {
         boolean blended = surface.state().blended();
         boolean hasColor = batch.remixGtnh$hasColor();
         int currentColor = hasColor ? -1 : currentColor(angelica);
-        var vertices = LegacyEntityVertices.decodeGeometry(batch.remixGtnh$vertices(), batch.remixGtnh$usedInts(),
-                hasColor, batch.remixGtnh$hasNormals(), topology, currentColor);
+        Matrix4fc matrix = angelica ? GLSMTextures.getTextures().getTextureUnitMatrix(0) : null;
+        if (matrix != null && (matrix.properties() & Matrix4fc.PROPERTY_IDENTITY) != 0) matrix = null;
+        var vertices = batches.read(batch.remixGtnh$vertices(), batch.remixGtnh$usedInts(),
+                hasColor, batch.remixGtnh$hasNormals(), primitive, currentColor, matrix);
         if (vertices == null || !capturePart(owner, surface, vertices, source, camera,
                 blended ? null : onPublished)) return BatchCapture.NONE;
         return blended ? BatchCapture.BLENDED : BatchCapture.DEPTH_WRITING;
@@ -205,14 +215,6 @@ final class WorldEntityCapture {
         return owner != viewModelOwner && !surface.state().blended()
                 && isPresent(owner, Minecraft.getMinecraft().theWorld)
                 && submitter.hasResidentDepthMesh(surface, geometry);
-    }
-
-    static Topology topology(int drawMode) {
-        return switch (drawMode) {
-            case GL_QUADS -> Topology.QUADS;
-            case GL_TRIANGLES -> Topology.TRIANGLES;
-            default -> null;
-        };
     }
 
     private Surface currentSurface() {
@@ -285,8 +287,8 @@ final class WorldEntityCapture {
 
     private ModelGeometry cachedModelGeometry(ModelRenderer model, float scale) {
         var geometry = models.get(model);
-        if (geometry == null || geometry.scale != scale) {
-            geometry = new ModelGeometry(scale, readModel(model, scale));
+        if (geometry == null || !geometry.matches(model, scale)) {
+            geometry = new ModelGeometry(model, scale, readModel(model, scale));
             models.put(model, geometry);
         }
         return geometry;
@@ -329,7 +331,9 @@ final class WorldEntityCapture {
     }
 
     void collectSubmittedDepth(GeometryDepthMask.ShapeBatch shapes, SceneCamera camera) {
-        for (var part : submitter.submittedDepth()) {
+        var parts = submitter.submittedDepth();
+        for (int i = 0, count = parts.size(); i < count; i++) {
+            var part = parts.get(i);
             var mesh = (DepthMesh) part.geometry();
             camera.modelToRaster(part.pose(), part.originX(), part.originZ(), partToClip);
             if (GeometryDepthMask.boxInClipFrustum(partToClip, mesh.bounds())) {
@@ -492,6 +496,7 @@ final class WorldEntityCapture {
     void releaseTextures() {
         materials.clear();
         models.clear();
+        batches.clear();
         var releases = textures.entrySet().stream().map(entry -> (Runnable) () -> {
             scene.textures().destroy(entry.getValue().handle());
             textureBytes -= entry.getValue().bytes();
@@ -515,9 +520,19 @@ final class WorldEntityCapture {
         private int lastTintColor = -1;
         private CapturedEntityGeometry lastTinted;
 
-        ModelGeometry(float scale, CapturedEntityGeometry geometry) {
+        private final Object[] boxes;
+
+        ModelGeometry(ModelRenderer model, float scale, CapturedEntityGeometry geometry) {
             this.scale = scale;
             this.geometry = geometry;
+            boxes = geometry == null ? null : model.cubeList.toArray();
+        }
+
+        boolean matches(ModelRenderer model, float scale) {
+            if (boxes == null || this.scale != scale || boxes.length != model.cubeList.size()) return false;
+            // Equipment renderers can replace a box without changing the ModelRenderer or scale.
+            for (int i = 0; i < boxes.length; i++) if (model.cubeList.get(i) != boxes[i]) return false;
+            return true;
         }
 
         CapturedEntityGeometry tinted(int color) {

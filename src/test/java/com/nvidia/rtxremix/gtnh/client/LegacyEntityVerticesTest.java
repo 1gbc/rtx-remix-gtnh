@@ -2,6 +2,7 @@ package com.nvidia.rtxremix.gtnh.client;
 
 import com.nvidia.rtxremix.HardcodedVertex;
 import com.nvidia.rtxremix.core.MeshUploader.Topology;
+import com.nvidia.rtxremix.gtnh.client.LegacyEntityVertices.Primitive;
 import org.joml.Matrix4f;
 import org.junit.jupiter.api.Test;
 
@@ -99,6 +100,45 @@ class LegacyEntityVerticesTest {
         var adopted = LegacyEntityVertices.decodeGeometry(raw, raw.length, true, true, Topology.QUADS, -1);
         assertNotNull(adopted);
         assertEquals(new com.nvidia.rtxremix.core.CapturedEntityGeometry(buffer, Topology.QUADS), adopted);
+    }
+
+    @Test
+    void mapsStripsAndFansIntoWholeFacesWithCorrectWindingAndTint() {
+        checkExpansion(Primitive.STRIP, Topology.TRIANGLES, 0, 1, 2, 2, 1, 3);
+        checkExpansion(Primitive.FAN, Topology.TRIANGLES, 0, 1, 2, 0, 2, 3);
+        checkExpansion(Primitive.QUAD_STRIP, Topology.QUADS, 0, 1, 3, 2);
+        assertNull(LegacyEntityVertices.decodeTemplateGeometry(quad(), 3, Primitive.QUAD_STRIP, -1, null));
+        assertNull(LegacyEntityVertices.decodeTemplateGeometry(quad(), 2, Primitive.STRIP, -1, null));
+        assertNull(LegacyEntityVertices.decodeTemplateGeometry(new int[4096 * 8], 4096, Primitive.STRIP, -1, null));
+    }
+
+    private static void checkExpansion(Primitive primitive, Topology expected, int... corners) {
+        int[] input = quad();
+        int[] full = new int[corners.length * 8];
+        for (int i = 0; i < corners.length; i++) System.arraycopy(input, corners[i] * 8, full, i * 8, 8);
+        var captured = LegacyEntityVertices.decodeTemplateGeometry(input, 4, primitive, 0xfff07744, null);
+        assertNotNull(captured);
+        assertEquals(new com.nvidia.rtxremix.core.CapturedEntityGeometry(
+                LegacyEntityVertices.decodeTemplate(full, corners.length, expected, 0xfff07744, null), expected), captured);
+    }
+
+    @Test
+    void reusesOnlyVerifiedTessellatorContentsAndRespectsUvChanges() {
+        var cache = new LegacyEntityVertices.BatchCache();
+        int[] input = quad();
+        var first = cache.read(input, 32, true, true, Primitive.QUADS, -1, null);
+        assertSame(first, cache.read(input.clone(), 32, true, true, Primitive.QUADS, -1, null));
+        var matrix = new Matrix4f().translation(0.25f, -0.25f, 0f);
+        var transformed = cache.read(input, 32, true, true, Primitive.QUADS, -1, matrix);
+        assertEquals(first.withTextureTransform(matrix), transformed);
+        assertNotEquals(first, transformed);
+        assertNull(first.withTextureTransform(new Matrix4f().m03(0.1f)));
+        input[8 + 5] ^= 1;
+        assertNotEquals(first, cache.read(input, 32, true, true, Primitive.QUADS, -1, null));
+        input[8 + 5] ^= 1;
+        assertNotEquals(first, cache.read(input, 32, false, true, Primitive.QUADS, 0xff223344, null));
+        cache.clear();
+        assertNotSame(first, cache.read(input, 32, true, true, Primitive.QUADS, -1, null));
     }
 
     private static int[] quad() {

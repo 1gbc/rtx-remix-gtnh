@@ -6,7 +6,7 @@ import com.gtnewhorizons.angelica.glsm.GLSMTextures;
 import com.gtnewhorizons.angelica.rendering.tesr.TemplateBuffer;
 import com.nvidia.rtxremix.core.CapturedEntityGeometry;
 import com.nvidia.rtxremix.core.EntitySurface;
-import com.nvidia.rtxremix.core.MeshUploader.Topology;
+import com.nvidia.rtxremix.gtnh.client.LegacyEntityVertices.Primitive;
 import com.nvidia.rtxremix.core.SceneCamera;
 import net.minecraft.util.ResourceLocation;
 import org.joml.Matrix4fc;
@@ -45,7 +45,7 @@ final class AngelicaTemplateCapture {
         }
         if (!entities.acceptsTemplate(blended) || GLSMEnable.glIsEnabled(GL_STENCIL_TEST)
                 || GLSMEnable.glIsEnabled(GL_POLYGON_OFFSET_FILL)) return hostMaterial;
-        var topology = WorldEntityCapture.topology(template.drawMode);
+        var topology = Primitive.of(template.drawMode);
         if (topology == null || !Float.isFinite(material.cutoutAlpha())) return hostMaterial;
 
         int tint = material.hasColor()
@@ -67,7 +67,7 @@ final class AngelicaTemplateCapture {
                 || texture == null || !canUseDepthOnly(material)) return hostMaterial;
         if (!entities.acceptsTemplate(false) || GLSMEnable.glIsEnabled(GL_STENCIL_TEST)
                 || GLSMEnable.glIsEnabled(GL_POLYGON_OFFSET_FILL)) return hostMaterial;
-        var topology = WorldEntityCapture.topology(template.drawMode);
+        var topology = Primitive.of(template.drawMode);
         if (topology == null) return hostMaterial;
         Matrix4fc matrix = GLSMTextures.getTextures().getTextureUnitMatrix(0);
         if (matrix != null && (matrix.properties() & Matrix4fc.PROPERTY_IDENTITY) == 0) return hostMaterial;
@@ -118,7 +118,7 @@ final class AngelicaTemplateCapture {
         return depthOnly;
     }
 
-    private CapturedEntityGeometry geometry(TemplateBuffer template, Topology topology, int tint,
+    private CapturedEntityGeometry geometry(TemplateBuffer template, Primitive topology, int tint,
             Matrix4fc textureMatrix) {
         var cached = textureMatrix == null ? templates.get(template) : null;
         if (cached != null && cached.tint() == tint) return cached.geometry();
