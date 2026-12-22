@@ -131,15 +131,23 @@ public final class ChunkManager<F, S, D, M> {
         return translucentAssets(build) != null;
     }
 
-    /** The host can omit the entire layer's color only if each drawn build has live native optics. */
+    public enum TranslucentCoverage { OWNED, NO_DRAWS, UNAVAILABLE, HOST_MATERIAL, DISABLED }
+
+    /** The host can omit color only when every drawn build has live native optics. */
     public boolean ownsTranslucentColor(List<TerrainSection.Build> builds, boolean water, boolean glass) {
-        if (builds.isEmpty()) return false;
+        return translucentCoverage(builds, water, glass) == TranslucentCoverage.OWNED;
+    }
+
+    /** Report the first blocker in draw order without a second resident scan. */
+    public TranslucentCoverage translucentCoverage(List<TerrainSection.Build> builds, boolean water, boolean glass) {
+        if (builds == null || builds.isEmpty()) return TranslucentCoverage.NO_DRAWS;
         for (var build : builds) {
             var assets = translucentAssets(build);
-            if (assets == null || assets.translucentFallback() != null
-                    || (assets.water != null && !water) || (assets.glass != null && !glass)) return false;
+            if (assets == null) return TranslucentCoverage.UNAVAILABLE;
+            if (assets.translucentFallback() != null) return TranslucentCoverage.HOST_MATERIAL;
+            if ((assets.water != null && !water) || (assets.glass != null && !glass)) return TranslucentCoverage.DISABLED;
         }
-        return true;
+        return TranslucentCoverage.OWNED;
     }
 
     /** True when a single section's translucent geometry is completely covered by live RTX optics with no host fallback. */

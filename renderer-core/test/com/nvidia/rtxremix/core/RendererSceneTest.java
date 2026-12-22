@@ -286,6 +286,7 @@ class RendererSceneTest {
         assertTrue(manager.update("mixed", 0, 0, 0));
         var masks = new ArrayList<String>();
         assertFalse(manager.ownsTranslucentColor(List.of(build), true, true));
+        assertEquals(ChunkManager.TranslucentCoverage.HOST_MATERIAL, manager.translucentCoverage(List.of(build), true, true));
         assertTrue(manager.collectTranslucentGeometry(List.of(build), depth -> masks.add("water " + depth),
                 depth -> masks.add("glass " + depth), depth -> masks.add("fallback " + depth)));
         assertEquals(List.of("water water", "glass glass", "fallback host"), masks);
@@ -303,6 +304,10 @@ class RendererSceneTest {
         assertTrue(manager.update("physical", 0, 0, 0));
         var current = new TerrainSection.Build(16, 0, 0, section.owner(), 2);
         assertTrue(manager.ownsTranslucentColor(List.of(current), true, true));
+        assertEquals(ChunkManager.TranslucentCoverage.OWNED, manager.translucentCoverage(List.of(current), true, true));
+        assertEquals(ChunkManager.TranslucentCoverage.UNAVAILABLE, manager.translucentCoverage(List.of(build), true, true));
+        assertEquals(ChunkManager.TranslucentCoverage.DISABLED, manager.translucentCoverage(List.of(current), true, false));
+        assertEquals(ChunkManager.TranslucentCoverage.NO_DRAWS, manager.translucentCoverage(null, true, true));
         assertFalse(manager.ownsTranslucentColor(List.of(), true, true));
         assertFalse(manager.ownsTranslucentColor(List.of(current, build), true, true));
         assertFalse(manager.ownsTranslucentColor(List.of(current), false, true));

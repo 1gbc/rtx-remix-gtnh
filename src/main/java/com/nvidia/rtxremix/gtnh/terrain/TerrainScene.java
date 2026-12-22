@@ -210,9 +210,11 @@ public final class TerrainScene {
         return chunks.diagnoseOpaque(x, y, z, owner, buildTime);
     }
 
-    public boolean ownsTranslucentColor(List<TerrainSection.Build> builds, boolean water, boolean glass) {
-        return chunks.ownsTranslucentColor(builds, water && !waterUploadFailed, glass && !glassUploadFailed);
+    public ChunkManager.TranslucentCoverage translucentCoverage(List<TerrainSection.Build> builds, boolean water, boolean glass) {
+        return chunks.translucentCoverage(builds, water && !waterUploadFailed, glass && !glassUploadFailed);
     }
+
+    public ChunkManager.CaptureStatus captureStatus() { return chunks.captureStatus(); }
 
     public boolean ownsTranslucentSection(int x, int y, int z, Object owner, int buildTime, boolean water, boolean glass) {
         return chunks.ownsTranslucentSection(x, y, z, owner, buildTime, water && !waterUploadFailed,

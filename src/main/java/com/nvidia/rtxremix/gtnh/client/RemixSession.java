@@ -123,6 +123,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private final PresentInfo present = new PresentInfo();
     private final Runnable presentCall;
     private final NativePresentTiming presentTiming;
+    private FramePathStats pathStats = Boolean.getBoolean("rtxremix.gtnh.frameStats") ? new FramePathStats() : null;
     private final QuadIndexBuffer quadIndices = new QuadIndexBuffer(MemoryUtil::memAlloc, MemoryUtil::memFree);
     private final RendererFrameCoordinator<CompositeDepthFrame.Target> worldFrame;
     private int sunStep = Integer.MIN_VALUE;
@@ -464,6 +465,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         worldFrame.beginWorld();
         distantScene.begin();
         terrain.beginFrame();
+        if (pathStats != null) pathStats.begin(terrain.captureStatus());
         weather.reset();
         composite.discardTerrainPreview();
         composite.setNativeRtxSky(false);
@@ -1134,10 +1136,12 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 && images.depthWidth == target.width() && images.depthHeight == target.height();
         var output = checkNativeAlpha ? TerrainComposite.WorldOutput.CHECK_ALPHA : TerrainComposite.WorldOutput.HYBRID;
         if (directOutputAvailable && checkNativeAlpha) {
-            boolean opaqueOnly = !cameraUnderwater && directTerrainCoverage != null && preserveLaterRaster && !keepHostDepth
-                    && previewDepth != 0 && terrainSections != 0 && !coveredHostTranslucency
-                    && terrain.visibleClearGlass().isEmpty() && deferred == null
-                    && shapeDepth == 0 && !weather.hasPendingDraws();
+            boolean needsHost = directTerrainCoverage == null || !preserveLaterRaster || keepHostDepth
+                    || previewDepth == 0 || terrainSections == 0;
+            boolean hasOptics = cameraUnderwater || coveredHostTranslucency || deferred != null
+                    || !terrain.visibleClearGlass().isEmpty();
+            if (pathStats != null) pathStats.late(hasOptics, shapeDepth != 0, needsHost, weather.hasPendingDraws());
+            boolean opaqueOnly = !needsHost && !hasOptics && shapeDepth == 0 && !weather.hasPendingDraws();
             if (opaqueOnly && imagesColorMatchesTarget(images, target) && supportsAtmosphere(Minecraft.getMinecraft())
                     && directTerrainCoverage.test(terrain::coversOpaque)) {
                 output = TerrainComposite.WorldOutput.DIRECT_IF_COVERED;
@@ -1692,7 +1696,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 if (capture != null && beforeDraw != null) {
                     if (composite.hasCoveredTerrainPreview(target) && (!distantTerrain || separateDistantLayers())) {
                         var candidate = beforeDraw.get();
-                        if (candidate != null && terrain.ownsTranslucentColor(candidate, water, glass)) {
+                        var coverage = terrain.translucentCoverage(candidate, water, glass);
+                        if (pathStats != null) pathStats.translucent(coverage);
+                        if (coverage == ChunkManager.TranslucentCoverage.OWNED) {
                             ownedBuilds = candidate;
                             capturedStatus = "captured depth-only";
                         } else {
@@ -2475,6 +2481,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         underwaterComposited = false;
         compositedFrames = 0;
         primaryTerrainFrames = 0;
+        if (pathStats != null) pathStats = new FramePathStats();
         directOutputCandidates = 0;
         directOutputHostFallbacks = 0;
         pass0OutputCandidates = reducedPass0Candidates = machineCandidates = conditionalLayers = 0;
@@ -2724,6 +2731,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         return terrain.status() + ", " + compositedFrames + " submitted frames, "
                 + (PRIMARY_SCENE ? primaryTerrainFrames + " RTX primary terrain frames, " : "")
                 + directOutputStatus()
+                + (pathStats == null ? "" : pathStats.status())
                 + (presentTiming == null ? "" : presentTiming.status())
                 + (composite.matchedTerrain() ? "ray-traced terrain visible" : "waiting for matching terrain pixels")
                 + (waterComposited && !waterFailed ? ", refractive water visible" : "")
