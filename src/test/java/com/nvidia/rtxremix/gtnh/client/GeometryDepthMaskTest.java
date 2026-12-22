@@ -1,5 +1,7 @@
 package com.nvidia.rtxremix.gtnh.client;
 
+import com.nvidia.rtxremix.gtnh.terrain.DepthBounds;
+
 import org.joml.FrustumIntersection;
 import org.joml.Matrix4f;
 import org.junit.jupiter.api.Test;
@@ -11,6 +13,16 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class GeometryDepthMaskTest {
+    @Test
+    void aSmallWindowBehindTheCameraDoesNotFillAnEntireSectionMask() {
+        var frustum = forwardFrustum();
+        var box = DepthBounds.read(FloatBuffer.wrap(new float[]{0, 0, 10, 1, 1, 11}));
+        var window = new com.nvidia.rtxremix.gtnh.terrain.TerrainScene.DepthGeometry(1, 6, 0, 0, 0, 0, null, box);
+        assertTrue(GeometryDepthMask.sectionInFrustum(frustum, 0, 0, -4));
+        assertFalse(GeometryDepthMask.meshInFrustum(frustum, window, 0, 0, -4));
+        assertTrue(GeometryDepthMask.meshInFrustum(frustum, window, 0, 0, -16));
+    }
+
     private static Matrix4f forwardViewProjection() {
         var projection = new Matrix4f().perspective((float) Math.toRadians(70.0), 16f / 9f, 0.05f, 256f);
         var view = new Matrix4f().lookAt(0f, 0f, 0f, 0f, 0f, -1f, 0f, 1f, 0f);
@@ -39,7 +51,7 @@ class GeometryDepthMaskTest {
     @Test
     void boxInClipFrustumTracksLocalBoundsAndRejectsOffscreenParts() {
         var vp = forwardViewProjection();
-        var bounds = GeometryDepthMask.computeBounds(FloatBuffer.wrap(new float[] {
+        var bounds = DepthBounds.read(FloatBuffer.wrap(new float[] {
                 0f, 0f, 0f,
                 1f, 0f, 0f,
                 0f, 1f, 1f
@@ -72,9 +84,9 @@ class GeometryDepthMaskTest {
         assertFalse(GeometryDepthMask.boxInClipFrustum(pastFar, bounds),
                 "part beyond far plane must be culled");
 
-        assertTrue(GeometryDepthMask.boxInClipFrustum(behind, GeometryDepthMask.DepthBounds.UNBOUNDED),
+        assertTrue(GeometryDepthMask.boxInClipFrustum(behind, DepthBounds.UNBOUNDED),
                 "unbounded fallback must never cull");
-        assertFalse(GeometryDepthMask.computeBounds(FloatBuffer.wrap(new float[] { Float.NaN, 0f, 0f })).valid(),
+        assertFalse(DepthBounds.read(FloatBuffer.wrap(new float[] { Float.NaN, 0f, 0f })).valid(),
                 "non-finite vertices must degrade to unbounded");
     }
 }

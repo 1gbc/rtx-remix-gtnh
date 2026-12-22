@@ -37,6 +37,7 @@ final class TerrainComposite implements AutoCloseable {
             uniform sampler2D terrainPreviewDepth;
             uniform usamplerBuffer terrainSections;
             uniform bool partialTerrain;
+            uniform bool streamingTerrain;
             uniform vec3 sectionEye;
             uniform ivec3 sectionGrid;
             uniform bool preserveLaterRaster;
@@ -317,6 +318,38 @@ final class TerrainComposite implements AutoCloseable {
                     }
                 }
                 return ready;
+            }
+            // Smooth the actual boundary of the missing volume, including vertical and diagonal
+            // neighbors. Reuse the ownership buffer. No additional texture unit or history image.
+            float waitingWeight(ivec2 cell, uvec2 bits, float vertical) {
+                if (any(lessThan(cell, ivec2(0))) || any(greaterThanEqual(cell, ivec2(sectionGrid.z)))) return 0.0;
+                uvec2 state = texelFetch(terrainSections, cell.y * sectionGrid.z + cell.x).rg;
+                uvec2 missing = bits & (state.r >> 16u);
+                uvec2 early = bits & state.g;
+                uvec2 late = bits & (state.g >> 16u);
+                vec2 weights = vec2(notEqual(missing, uvec2(0))) + 0.67 * vec2(notEqual(early, uvec2(0)))
+                        + 0.25 * vec2(notEqual(late, uvec2(0)));
+                return max(weights.x, vertical * weights.y);
+            }
+            vec3 streamTerrain(vec3 lit, float z, ivec2 pixel) {
+                if (!partialTerrain || !hostTerrainColor || !streamingTerrain) return lit;
+                vec2 plane = (uv * 2.0 - 1.0) * projectionSpread;
+                vec3 ray = worldForward + worldRight * plane.x + worldUp * plane.y;
+                vec3 pos = sectionEye + ray * (z + 0.004);
+                ivec3 section = ivec3(floor(pos / 16.0));
+                if (section.y < 0 || section.y >= 16) return lit;
+                vec3 local = pos - vec3(section) * 16.0 - 8.0;
+                ivec3 side = ivec3(sign(local));
+                vec3 fade = smoothstep(vec3(0.5), vec3(7.75), abs(local));
+                ivec2 cell = section.xz - sectionGrid.xy;
+                int otherY = section.y + side.y;
+                uvec2 bits = uvec2(1u << uint(section.y), otherY < 0 || otherY >= 16 ? 0u : 1u << uint(otherY));
+                float blend = waitingWeight(cell, bits, fade.y);
+                blend = max(blend, fade.x * waitingWeight(cell + ivec2(side.x,0), bits, fade.y));
+                blend = max(blend, fade.z * waitingWeight(cell + ivec2(0,side.z), bits, fade.y));
+                blend = max(blend, fade.x * fade.z * waitingWeight(cell + side.xz, bits, fade.y));
+                if (blend <= 0.0) return lit;
+                return mix(lit, texelFetch(terrainPreviewColor, pixel, 0).rgb, min(1.0, blend));
             }
             float terrainAt(vec2 point) {
                 float depth = texture(terrainDepth, point).r;
@@ -907,6 +940,54 @@ final class TerrainComposite implements AutoCloseable {
                         * smoothstep(0.03,0.12,f) * (1.0-smoothstep(1.75,2.75,f));
                 return mix(rgb,dark,weight);
             }
+            // A bright reconstruction spike can land on either side of a silhouette. Require
+            // a genuine sky step, a continuous foreground plane and two agreeing interior colors.
+            vec3 boundSkyRim(ivec2 pixel, float host, vec3 rgb) {
+                if (!reconstructedTerrain || !repairEdges || nightCutouts || min(rgb.r,min(rgb.g,rgb.b)) < 0.39)
+                    return rgb;
+                ivec2 size = textureSize(terrainDepth, 0);
+                if (any(lessThan(pixel,ivec2(2))) || any(greaterThanEqual(pixel,size-2))) return rgb;
+                bool foreground = surface(host);
+                vec4 border = vec4(texelFetchOffset(terrainDepth,pixel,0,ivec2(1,0)).r,
+                                   texelFetchOffset(terrainDepth,pixel,0,ivec2(-1,0)).r,
+                                   texelFetchOffset(terrainDepth,pixel,0,ivec2(0,1)).r,
+                                   texelFetchOffset(terrainDepth,pixel,0,ivec2(0,-1)).r);
+                bvec4 stepMask = foreground ? greaterThanEqual(border,vec4(1.0)) : lessThan(border,vec4(1.0));
+                if (!any(stepMask)) return rgb;
+                ivec2 side = stepMask.x ? ivec2(1,0) : stepMask.y ? ivec2(-1,0)
+                        : stepMask.z ? ivec2(0,1) : ivec2(0,-1);
+                ivec2 inward = foreground ? -side : side;
+                float d1 = texelFetch(terrainDepth,pixel+inward,0).r;
+                float d2 = texelFetch(terrainDepth,pixel+2*inward,0).r;
+                if (!surface(d1) || !surface(d2)) return rgb;
+                if (foreground) {
+                    float slope = 0.5 * (d2-host);
+                    if (abs(d1-host-slope) > max(4.0/16777216.0,0.15*abs(slope))) return rgb;
+                } else if (texelFetch(terrainDepth,pixel-inward,0).r < 1.0
+                        || abs(viewDepth(d1)-viewDepth(d2)) > 0.035*viewDepth(d1)) return rgb;
+                if (hasTerrainPreview && (texelFetch(terrainPreviewDepth,pixel+inward,0).r != d1
+                        || texelFetch(terrainPreviewDepth,pixel+2*inward,0).r != d2
+                        || texelFetch(terrainPreviewDepth,pixel-inward,0).r < 1.0)) return rgb;
+                if ((hasGlass || deferredWater) && (texelFetch(waterMask,pixel+inward,0).r <= d1
+                        || texelFetch(waterMask,pixel+2*inward,0).r <= d2)) return rgb;
+                ivec2 ray = ivec2(pixel.x, size.y-1-pixel.y), tap = ivec2(inward.x,-inward.y);
+                vec4 sky = texelFetch(remixColor, ray-tap, 0);
+                vec4 a = texelFetch(remixColor, ray+tap, 0);
+                vec4 b = texelFetch(remixColor, ray+2*tap, 0);
+                if (checkRemixAlpha && min(sky.a,min(a.a,b.a)) < 1.0) return rgb;
+                if (dot(a.rgb-b.rgb,a.rgb-b.rgb) > 0.045) return rgb;
+                vec3 high = max(sky.rgb, max(a.rgb,b.rgb));
+                vec3 excess = rgb-high;
+                float spike = min(excess.r,min(excess.g,excess.b));
+                if (spike <= 0.018) return rgb;
+                // Keep painted highlights and thin wires that exist in the original raster color.
+                if (foreground && hostTerrainColor) {
+                    vec3 delta = texelFetch(terrainPreviewColor,pixel,0).rgb
+                            - texelFetch(terrainPreviewColor,pixel+inward,0).rgb;
+                    if (min(delta.r,min(delta.g,delta.b)) > 0.14) return rgb;
+                }
+                return mix(rgb,high,smoothstep(0.018,0.085,spike));
+            }
             // Reconstructed color lives on the display grid. A jittered primary ray can
             // miss this pixel even at 1:1 (DLAA); use the raster silhouette for coverage.
             bool displayEdge(ivec2 pixel, float host, float hit, bool verified, out vec3 lit) {
@@ -953,8 +1034,9 @@ final class TerrainComposite implements AutoCloseable {
                     if (!supported) return false;
                 }
                 if (nightCutouts) rgb = layeredCutout(pixel, ray, size, rgb);
+                else if (farthest >= 1.0) rgb = boundSkyRim(pixel,host,rgb);
                 lit = applyAerialPerspective(transitionLand(rgb,z),z);
-                if (hasTerrainPreview) lit = fadeTerrain(lit,z,pixel,terrainPreviewColor);
+                if (hasTerrainPreview) lit = streamTerrain(fadeTerrain(lit,z,pixel,terrainPreviewColor),z,pixel);
                 return true;
             }
             """, """
@@ -983,6 +1065,7 @@ final class TerrainComposite implements AutoCloseable {
                     float rayDepth = hostDepthFromRemix(rayDepthRaw);
                     float hostDepth = earlyPass0 ? rayDepth : texelFetch(terrainDepth, pixel, 0).r;
                     // Upstream's full color overlay, gated by GTNH's frame proof and hand mask.
+                    if (nativeRtxSky && !earlyPass0) rgb = boundSkyRim(pixel,hostDepth,rgb);
                     if (upstreamColor && !earlyPass0) {
                         color = vec4(rgb, 1.0);
                         gl_FragDepth = hostDepth;
@@ -1157,7 +1240,21 @@ final class TerrainComposite implements AutoCloseable {
                 // have all passed, open sky pixels directly display RTX Remix's own sky, clouds,
                 // 3D celestial bodies, and rain overcast dome with matching ACES exposure.
                 if (nativeRtxSky && coveredTerrain && !surface(rasterDepth)) {
-                    color = vec4(readRemixColor(tracedUv), 1.0);
+                    color = vec4(boundSkyRim(pixel, rasterDepth, readRemixColor(tracedUv)), 1.0);
+                    return;
+                }
+
+                // Matching rays already prove the foreground. Skip the 4x4 depth search,
+                // repeated ownership check and distant-plane recovery on ordinary surfaces.
+                if (reconstructedTerrain && coveredTerrain && !legacyDepthCut && !nightCutouts
+                        && (fullyCoveredTerrain || partialTerrain) && surface(rasterDepth)
+                        && depthMatches(traced,rasterDepth,0.0)) {
+                    if (!fullyCoveredTerrain && !sectionOwnsColor(rasterDepth,uv,true)) discard;
+                    float z = viewDepth(rasterDepth);
+                    vec3 rgb = boundSkyRim(pixel,rasterDepth,readRemixColor(tracedUv));
+                    vec3 lit = applyAerialPerspective(transitionLand(rgb,z),z);
+                    color = vec4(streamTerrain(fadeTerrain(lit,z,pixel,terrainPreviewColor),z,pixel),1.0);
+                    if (seedDepth) gl_FragDepth = min(rasterDepth,traced);
                     return;
                 }
                 vec3 edgeColor;
@@ -1217,7 +1314,7 @@ final class TerrainComposite implements AutoCloseable {
                         float distance = viewDepth(hostSurface ? rasterDepth : traced);
                         if (hostSurface && !translucent) rgb = transitionLand(rgb, distance);
                         rgb = applyAerialPerspective(rgb, distance);
-                        if (hostSurface) rgb = fadeTerrain(rgb, distance, pixel, terrainPreviewColor);
+                        if (hostSurface) rgb = streamTerrain(fadeTerrain(rgb, distance, pixel, terrainPreviewColor), distance, pixel);
                     }
                     color = vec4(rgb, 1.0);
                     if (seedDepth && tracedSurface && (!hostSurface || depthMatches(traced, rasterDepth, 0.0))) {
@@ -1360,7 +1457,7 @@ final class TerrainComposite implements AutoCloseable {
     private final int hasHandDepth;
     private final int hasTerrainPreview;
     private final int fullyCoveredTerrain;
-    private final int partialTerrain;
+    private final int partialTerrain, streamingTerrain;
     private final int sectionEye;
     private final int sectionGrid;
     private final int requireTerrainCoverage;
@@ -1489,6 +1586,7 @@ final class TerrainComposite implements AutoCloseable {
         hasTerrainPreview = glGetUniformLocation(program, "hasTerrainPreview");
         fullyCoveredTerrain = glGetUniformLocation(program, "fullyCoveredTerrain");
         partialTerrain = glGetUniformLocation(program, "partialTerrain");
+        streamingTerrain = glGetUniformLocation(program, "streamingTerrain");
         sectionEye = glGetUniformLocation(program, "sectionEye");
         sectionGrid = glGetUniformLocation(program, "sectionGrid");
         requireTerrainCoverage = glGetUniformLocation(program, "requireTerrainCoverage");
@@ -1863,9 +1961,10 @@ final class TerrainComposite implements AutoCloseable {
         }
         if (sectionTexture == 0) {
             sectionTexture = glCreateTextures(GL_TEXTURE_BUFFER);
-            glTextureBuffer(sectionTexture, GL_R32UI, sectionBuffer);
+            glTextureBuffer(sectionTexture, GL_RG32UI, sectionBuffer);
         }
         if (aerialSky == 0) setWorldBasis(camera);
+        glProgramUniform1i(program, streamingTerrain, sections.transitioning() ? 1 : 0);
         glProgramUniform3f(program, sectionEye, camera.position.x, camera.position.y, camera.position.z);
         glProgramUniform3i(program, sectionGrid, sections.firstX() - (originX >> 4),
                 sections.firstZ() - (originZ >> 4), SectionColorCoverage.SIZE);

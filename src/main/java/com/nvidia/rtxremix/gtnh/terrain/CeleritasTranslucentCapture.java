@@ -63,14 +63,23 @@ public final class CeleritasTranslucentCapture {
     private CeleritasTranslucentCapture() {}
 
     public static List<TerrainScene.RawSurface> captureOpaque(World world, TerrainSection section,
-            TerrainScene.RawSurface opaque, TerrainOptics optics, boolean clearGlass) {
+            List<TerrainScene.RawSurface> sources, TerrainOptics optics, boolean clearGlass) {
+        // A build can contain solid, cutout and machine batches. The 4096-block palette is shared.
+        boolean classify = false;
+        for (var source : sources) {
+            if (source.layer() == TerrainScene.Layer.CUTOUT || source.layer() == TerrainScene.Layer.SOLID) {
+                classify = true;
+                break;
+            }
+        }
+        if (!classify) return new ArrayList<>(sources);
         int cx = section.x() >> 4, cy = section.y() >> 4, cz = section.z() >> 4;
         var provider = world.getChunkProvider();
-        if (cy < 0 || !provider.chunkExists(cx, cz)) return List.of(opaque);
+        if (cy < 0 || !provider.chunkExists(cx, cz)) return new ArrayList<>(sources);
         var storages = provider.provideChunk(cx, cz).getBlockStorageArray();
-        if (cy >= storages.length) return List.of(opaque);
+        if (cy >= storages.length) return new ArrayList<>(sources);
         var storage = storages[cy];
-        if (storage == null || storage.isEmpty()) return List.of(opaque);
+        if (storage == null || storage.isEmpty()) return new ArrayList<>(sources);
 
         var glass = Blocks.glass;
         var glassPane = Blocks.glass_pane;
@@ -81,11 +90,13 @@ public final class CeleritasTranslucentCapture {
         var machines = optics.gtMachineBlock();
         var grass = Blocks.grass;
         int present = 0;
+        Block previous = Blocks.air;
         for (int y = 0; y < 16; y++) {
             for (int z = 0; z < 16; z++) {
                 for (int x = 0; x < 16; x++) {
                     var block = storage.getBlockByExtId(x, y, z);
-                    if (block == Blocks.air) continue;
+                    if (block == previous || block == Blocks.air) continue;
+                    previous = block;
                     if (clearGlass && block == glass) present |= 1;
                     else if (clearGlass && block == glassPane) present |= 2;
                     else if (alloyGlass != null && block == alloyGlass) present |= 4;
@@ -97,9 +108,18 @@ public final class CeleritasTranslucentCapture {
                 }
             }
         }
-        if (present == 0) return List.of(opaque);
-        return captureOpaque(opaque, optics, clearGlass, storage::getBlockByExtId, storage::getExtBlockMetadata,
-                machines, present);
+        if (present == 0) return new ArrayList<>(sources);
+        BlockAt at = storage::getBlockByExtId;
+        MetaAt metadata = storage::getExtBlockMetadata;
+        var result = new ArrayList<TerrainScene.RawSurface>(sources.size());
+        for (var source : sources) {
+            if (source.layer() == TerrainScene.Layer.CUTOUT || source.layer() == TerrainScene.Layer.SOLID) {
+                result.addAll(captureOpaque(source, optics, clearGlass, at, metadata, machines, present));
+            } else {
+                result.add(source);
+            }
+        }
+        return result;
     }
 
     static List<TerrainScene.RawSurface> captureOpaque(TerrainScene.RawSurface opaque, TerrainOptics optics,

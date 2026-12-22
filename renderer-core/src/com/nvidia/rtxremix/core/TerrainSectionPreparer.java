@@ -14,22 +14,30 @@ import java.util.function.UnaryOperator;
 
 /** Holds CPU vertex conversion jobs selected by the render thread. Workers receive only captured bytes. */
 final class TerrainSectionPreparer<T> implements AutoCloseable {
-    private static final int MAX_SECTIONS = 8;
-    private static final long MAX_BYTES = 32L * 1024 * 1024;
+    private final int maxSections;
+    private final long maxBytes;
 
     private final Map<Long, Job<T>> jobs = new HashMap<>();
     private final Set<Long> queuedKeys = Collections.unmodifiableSet(jobs.keySet());
-    private final ThreadPoolExecutor worker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
-            new LinkedBlockingQueue<>(), task -> {
-                var thread = new Thread(task, "RTX Remix terrain preparation");
-                thread.setDaemon(true);
-                return thread;
-            });
+    private final ThreadPoolExecutor worker;
     private long queuedBytes;
     private final UnaryOperator<T> prepare;
 
     TerrainSectionPreparer(UnaryOperator<T> prepare) {
+        this(prepare, false);
+    }
+
+    TerrainSectionPreparer(UnaryOperator<T> prepare, boolean streaming) {
         this.prepare = prepare;
+        int threads = streaming ? Math.min(3, Math.max(1, Runtime.getRuntime().availableProcessors() / 6)) : 1;
+        maxSections = streaming ? 36 : 8;
+        maxBytes = (streaming ? 48L : 32L) << 20;
+        worker = new ThreadPoolExecutor(threads, threads, 0, TimeUnit.MILLISECONDS,
+                new LinkedBlockingQueue<>(), task -> {
+                    var thread = new Thread(task, "RTX Remix terrain preparation");
+                    thread.setDaemon(true);
+                    return thread;
+                });
     }
 
     Set<Long> queuedKeys() { return queuedKeys; }
@@ -41,13 +49,22 @@ final class TerrainSectionPreparer<T> implements AutoCloseable {
 
     boolean canQueue(long bytes) {
         // Large sections can still progress, one at a time.
-        return jobs.isEmpty() || (jobs.size() < MAX_SECTIONS && queuedBytes + bytes <= MAX_BYTES);
+        return jobs.isEmpty() || (jobs.size() < maxSections && queuedBytes + bytes <= maxBytes);
     }
 
     void queue(long key, long bytes, List<T> splitSurfaces) {
+        queue(key, bytes, splitSurfaces, null);
+    }
+
+    void queue(long key, long bytes, List<T> surfaces, UnaryOperator<List<T>> partition) {
         if (jobs.containsKey(key) || !canQueue(bytes)) throw new IllegalStateException("Terrain preparation queue is full");
-        var inputs = List.copyOf(splitSurfaces);
-        var task = new FutureTask<>(() -> inputs.stream().map(prepare).toList());
+        var inputs = List.copyOf(surfaces);
+        var task = new FutureTask<>(() -> {
+            var split = partition == null ? inputs : partition.apply(inputs);
+            var prepared = new java.util.ArrayList<T>(split.size());
+            for (int i = 0; i < split.size(); i++) prepared.add(prepare.apply(split.get(i)));
+            return List.copyOf(prepared);
+        });
         worker.execute(task);
         jobs.put(key, new Job<>(bytes, task));
         queuedBytes += bytes;

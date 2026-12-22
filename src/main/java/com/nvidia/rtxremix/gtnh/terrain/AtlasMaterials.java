@@ -91,6 +91,9 @@ final class AtlasMaterials implements AutoCloseable {
     private final AtlasSpriteIndex<Ae2Sprite> ae2Sprites = new AtlasSpriteIndex<>();
     private final AtlasSpriteIndex<SpriteBounds> sssSprites = new AtlasSpriteIndex<>();
     private boolean hasSpriteDecals;
+    private TerrainTileMesher.Tiles staticTiles;
+
+    TerrainTileMesher.Tiles staticTiles() { return staticTiles; }
     private final Map<IIcon, BlockLightColor.Sample> lightColors = new IdentityHashMap<>();
     private int atlasWidth;
     private int atlasHeight;
@@ -112,6 +115,7 @@ final class AtlasMaterials implements AutoCloseable {
             boolean loadProceduralRelief, TextureAtlasSprite stone) {
         this.atlasWidth = atlasWidth;
         this.atlasHeight = atlasHeight;
+        staticTiles = new TerrainTileMesher.Tiles(atlasWidth, atlasHeight);
         var accessor = (TextureMapAccessor) game.getTextureMapBlocks();
         int width = pbrAtlasSide(atlasWidth);
         int height = pbrAtlasSide(atlasHeight);
@@ -155,6 +159,13 @@ final class AtlasMaterials implements AutoCloseable {
                         && relief == null && glassNormal == null && !hasMask) {
                     // TextureMap discards static CPU frame data after uploading the atlas.
                     if (sprite == stone) plainStaticStone = !sprite.hasAnimationMetadata();
+                    var domain = id.getResourceDomain();
+                    if (layer == null && ae2 == null && finish == null && !sprite.hasAnimationMetadata()
+                            && !id.getResourcePath().equals("missingno")
+                            && (domain.equals("minecraft") || domain.equals("chisel") || domain.equals("ztones"))) {
+                        staticTiles.add(sprite.getOriginX(), sprite.getOriginY(), sprite.getIconWidth(),
+                                sprite.getIconHeight(), albedo);
+                    }
                     continue;
                 }
                 boolean authoredHeight = loadAuthoredPbr && normalMap != null
@@ -713,7 +724,30 @@ final class AtlasMaterials implements AutoCloseable {
 
     enum DecalKind { NONE, OPAQUE_BASE, OVERLAY }
 
-    record DecalSprite(IIcon icon, int left, int top, int right, int bottom, boolean overlay) implements AtlasSpriteIndex.Region {}
+    record DecalSprite(IIcon icon, int left, int top, int right, int bottom, boolean overlay,
+                       TerrainDecals.Bounds bounds) implements AtlasSpriteIndex.Region {
+        DecalSprite(IIcon icon, int left, int top, int right, int bottom, boolean overlay) {
+            this(icon, left, top, right, bottom, overlay, TerrainDecals.Bounds.of(icon));
+        }
+    }
+
+    /** Workers only inspect these frozen UV maps. Never call Minecraft sprites or read native handles there. */
+    record PartitionIndex(int width, int height, AtlasSpriteIndex<FoliageSprite> foliage,
+                          AtlasSpriteIndex<LampSprite> lamps, AtlasSpriteIndex<DecalSprite> decals,
+                          AtlasSpriteIndex<SpriteBounds> sss) {
+        TerrainScene.Layer foliageAt(float u, float v) {
+            var entry = foliage.at(u * width, v * height);
+            return entry == null ? null : entry.layer();
+        }
+        LampSprite lampSpriteAt(float u, float v) { return lamps.at(u * width, v * height); }
+        DecalSprite decalAt(float u, float v) { return decals.at(u * width, v * height); }
+        boolean hasSssAt(float u, float v) { return sss.at(u * width, v * height) != null; }
+    }
+
+    PartitionIndex partitionIndex() {
+        return new PartitionIndex(atlasWidth, atlasHeight, foliage.snapshot(), lamps.snapshot(),
+                hasSpriteDecals ? decalSprites.snapshot() : null, hasSss() ? sssSprites.snapshot() : null);
+    }
 
     private List<IndicatorLamp> measureLamps(TextureAtlasSprite sprite, ByteBuffer albedo, BufferedImage indicatorImage,
             EmissionMask emission) {
@@ -1165,6 +1199,7 @@ final class AtlasMaterials implements AutoCloseable {
         ae2Sprites.clear();
         sssSprites.clear();
         hasSpriteDecals = false;
+        staticTiles = null;
         heightUvScale = 0f;
         lightColors.clear();
         SceneCleanup.runAll(

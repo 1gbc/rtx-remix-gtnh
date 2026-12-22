@@ -61,7 +61,12 @@ public final class RemixAngelicaLoader implements ILateMixinLoader {
             mixins.addAll(List.of("CeleritasTranslucentBuildMixin", "CeleritasTranslucentMeshingMixin",
                     "CeleritasTranslucentFaceBuffersMixin", "CeleritasTranslucentFaceEncoderMixin"));
         }
-        if (Boolean.getBoolean("rtxremix.gtnh.celeritasOffFrustumTerrain")) {
+        // The scheduling injection depends on Angelica's internal task descriptors.
+        // Only auto-enable on the verified host. Preserve both explicit overrides.
+        String extra = System.getProperty("rtxremix.gtnh.celeritasOffFrustumTerrain");
+        var angelica = cpw.mods.fml.common.Loader.instance().getIndexedModList().get("angelica");
+        if (extra != null ? Boolean.parseBoolean(extra)
+                : primaryScene && angelica != null && "2.2.53".equals(angelica.getVersion())) {
             mixins.add("CeleritasOffFrustumMixin");
         }
         return mixins;

@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.LinkedHashMap;
@@ -67,6 +68,8 @@ final class BlockLights {
     private HashSet<Source> selected = new HashSet<>();
     private HashSet<Source> previousSelected = new HashSet<>();
     private final HashMap<EmitterKey, Placement> placements = new HashMap<>();
+    private IdentityHashMap<Source, Placement> retained = new IdentityHashMap<>();
+    private IdentityHashMap<Source, Placement> nextRetained = new IdentityHashMap<>();
     private final Selection selection = new Selection();
     private double cameraX, cameraY, cameraZ;
     private int originX, originZ;
@@ -97,12 +100,17 @@ final class BlockLights {
         HashMap<Integer, ModLampColors.Fixture> decorative = null;
         HashMap<Integer, List<MicroblockLights.Part>> microblocks = null;
         var sectionStorage = storage[cy];
+        Block previous = null;
+        ModLampColors.Kind lampKind = ModLampColors.Kind.OTHER;
         for (int y = 0; y < 16; y++) {
             for (int z = 0; z < 16; z++) {
                 for (int x = 0; x < 16; x++) {
                     var block = sectionStorage.getBlockByExtId(x, y, z);
                     if (block == Blocks.air) continue;
-                    var lampKind = ModLampColors.kind(block);
+                    if (previous != block) {
+                        previous = block;
+                        lampKind = ModLampColors.kind(block);
+                    }
                     if (lampKind == ModLampColors.Kind.OTHER && block != Blocks.glowstone
                             && sectionStorage.getExtBlocklightValue(x, y, z) == 0) continue;
                     int wx = section.x() + x, wy = section.y() + y, wz = section.z() + z;
@@ -515,7 +523,8 @@ final class BlockLights {
     }
 
     void gather(List<Source> sources) {
-        for (var light : sources) {
+        for (int i = 0; i < sources.size(); i++) {
+            var light = sources.get(i);
             var lamp = light.lamp();
             double dx = (lamp == null ? light.x() + 0.5 : lamp.x()) - cameraX;
             double dy = (lamp == null ? light.y() + 0.5 : lamp.y()) - cameraY;
@@ -539,6 +548,10 @@ final class BlockLights {
                 hasRangedAccents = true;
                 int range = light.type() == Emitter.LAMP_FACE ? LAMP_FACE_RANGE : INDICATOR_RANGE;
                 if (distance >= range * range) continue;
+            } else if (distance > LOCAL_RADIUS * LOCAL_RADIUS && retained.containsKey(light)) {
+                // Keep the local quota and all accent gates exact. At the budget frontier a small
+                // distance hysteresis avoids replacing lights every time the camera moves a block.
+                distance = LOCAL_RADIUS * LOCAL_RADIUS + (distance - LOCAL_RADIUS * LOCAL_RADIUS) * 0.925;
             }
             selection.gather(light, distance);
         }
@@ -554,14 +567,20 @@ final class BlockLights {
                 placements.clear();
                 int indicators = 0;
                 for (var source : selected) {
-                    var key = source.key();
-                    var next = new Placement(source, originX, originZ);
+                    var next = sameOrigin ? retained.get(source) : null;
+                    if (next == null) next = new Placement(source, originX, originZ, source.key());
+                    var key = next.key();
+                    nextRetained.put(source, next);
                     var prior = placements.putIfAbsent(key, next);
                     if (prior != null) {
                         if (preferState(prior.source(), source) == source) placements.put(key, next);
                     } else if (source.lamp() != null && !source.type().isBlockFace()) indicators++;
                 }
                 if (active != null) active.reconcile(placements);
+                var old = retained;
+                retained = nextRetained;
+                nextRetained = old;
+                nextRetained.clear();
                 var spare = previousSelected;
                 previousSelected = selected;
                 selected = spare;
@@ -753,6 +772,8 @@ final class BlockLights {
     void reset() {
         selected.clear();
         previousSelected.clear();
+        retained.clear();
+        nextRetained.clear();
         placements.clear();
         selection.clear();
         reconciled = false;
@@ -799,7 +820,7 @@ final class BlockLights {
         double distance() { return distance; }
     }
     record EmitterKey(int x, int y, int z, Emitter type, Lamp lamp, int slot) {}
-    private record Placement(Source source, int originX, int originZ) {}
+    private record Placement(Source source, int originX, int originZ, EmitterKey key) {}
     private record PlaneGroup(Emitter type, int orientation, int plane, int level, int sizeBits,
                               int redBits, int greenBits, int blueBits) {}
 

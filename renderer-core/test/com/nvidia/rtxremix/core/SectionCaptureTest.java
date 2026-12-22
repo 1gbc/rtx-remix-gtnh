@@ -12,6 +12,31 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class SectionCaptureTest {
     @Test
+    void streamingProtectsTheNearRingThenPrioritizesMissingVisibleGeometry() {
+        try (var capture = new SectionCapture<Integer>(true, UnaryOperator.identity(), s -> s.x() == 112)) {
+            for (int x : List.of(64, 112, 16, 80, 96, 128, 144)) {
+                capture.accept(section(x), 1, 8, 8, () -> List.of(x));
+            }
+            var split = new ArrayList<Integer>();
+            capture.upload(8, 8, 8, () -> true, surfaces -> {
+                split.addAll(surfaces);
+                return surfaces;
+            }, (snapshot, surfaces) -> fail("workers are not polled until the next upload"));
+            assertEquals(List.of(16, 112, 64), split.subList(0, 3));
+            assertTrue(split.size() > 4);
+        }
+    }
+
+    @Test
+    void streamingFitsANormalBurstWithoutForcingHostRebuilds() {
+        try (var capture = new SectionCapture<Integer>(true, UnaryOperator.identity(), s -> false)) {
+            for (int i = 0; i < 1200; i++) capture.accept(section(i * 16), 1, 8192, 16384, () -> List.of(1));
+            assertEquals(1200, capture.pendingCount());
+            assertEquals(0, capture.deferredCount());
+        }
+    }
+
+    @Test
     void equallyDistantSectionsUseTheSameKeyOrderRegardlessOfArrivalOrder() {
         for (boolean async : List.of(false, true)) {
             for (int first : List.of(0, 16)) {

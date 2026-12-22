@@ -1,5 +1,6 @@
 package com.nvidia.rtxremix.gtnh.terrain;
 
+import com.nvidia.rtxremix.core.TerrainSection;
 import com.nvidia.rtxremix.gtnh.terrain.CeleritasOffFrustumScheduler.SectionInspector;
 import com.nvidia.rtxremix.gtnh.terrain.CeleritasOffFrustumScheduler.UpdateKind;
 import org.junit.jupiter.api.Test;
@@ -298,17 +299,18 @@ class CeleritasOffFrustumSchedulerTest {
     }
 
     @Test
-    void keepsInteriorInFrustumSectionsResidentWhileStillTrimmingHorizonRing() {
-        // Host-visible sections always stay shown.
-        assertTrue(CeleritasTerrainCoverage.shouldKeepSection(true, true, false, false));
-        // Off-frustum sections within render distance stay shown for RTX reflections/shadows.
-        assertTrue(CeleritasTerrainCoverage.shouldKeepSection(false, false, true, false));
-        // Sections outside render distance and not host-visible are hidden.
-        assertFalse(CeleritasTerrainCoverage.shouldKeepSection(false, false, false, false));
-        assertFalse(CeleritasTerrainCoverage.shouldKeepSection(false, true, false, false));
-        // Interior in-frustum sections stay shown even if async/graph occlusion momentarily returns false.
-        assertTrue(CeleritasTerrainCoverage.shouldKeepSection(false, true, true, true));
-        // Outer horizon-ring in-frustum sections still defer to Celeritas's published visibility.
-        assertFalse(CeleritasTerrainCoverage.shouldKeepSection(false, true, true, false));
+    void aTurnNeverDropsTheInRangeHorizonAndHostDrawsStillWinOutsideIt() {
+        var inRange = new TerrainSection(-240, 80, 16, new Object(), () -> false);
+        var outside = new TerrainSection(-272, 80, 16, new Object(), () -> false);
+        for (boolean visible : List.of(true, false)) {
+            var range = CeleritasTerrainCoverage.residentRange(
+                    (x, y, z) -> x >= -16 && y == 5 && z == 1,
+                    (x, y, z) -> {
+                        assertEquals(-17, x, "in-range sections never query the visibility graph");
+                        return visible;
+                    });
+            assertTrue(range.test(inRange));
+            assertEquals(visible, range.test(outside));
+        }
     }
 }

@@ -1,5 +1,7 @@
 package com.nvidia.rtxremix.gtnh.client;
 
+import com.nvidia.rtxremix.gtnh.terrain.DepthBounds;
+
 import com.gtnewhorizons.angelica.glsm.GLStateManager;
 import com.gtnewhorizons.angelica.glsm.GLSMEnable;
 import com.gtnewhorizons.angelica.glsm.GLSMQueries;
@@ -343,7 +345,7 @@ final class WorldEntityCapture {
     }
 
     private static DepthMesh uploadDepthGeometry(FloatBuffer positions) {
-        var bounds = GeometryDepthMask.computeBounds(positions);
+        var bounds = DepthBounds.read(positions);
         int buffer = glCreateBuffers();
         if (buffer == 0) throw new IllegalStateException("Unable to allocate entity depth geometry");
         try {
@@ -543,5 +545,5 @@ final class WorldEntityCapture {
             return lastTinted;
         }
     }
-    private record DepthMesh(int buffer, int vertices, GeometryDepthMask.DepthBounds bounds) {}
+    private record DepthMesh(int buffer, int vertices, DepthBounds bounds) {}
 }

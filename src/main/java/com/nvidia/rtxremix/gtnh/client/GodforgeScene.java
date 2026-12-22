@@ -1,5 +1,7 @@
 package com.nvidia.rtxremix.gtnh.client;
 
+import com.nvidia.rtxremix.gtnh.terrain.DepthBounds;
+
 import com.gtnewhorizon.gtnhlib.client.renderer.vao.IVertexArrayObject;
 import com.gtnewhorizon.gtnhlib.client.renderer.vao.IndexBuffer;
 import com.gtnewhorizon.gtnhlib.client.renderer.vao.IndexedVAO;
@@ -372,7 +374,7 @@ final class GodforgeScene {
     }
 
     private static DepthGeometry uploadDepthGeometry(FloatBuffer positions) {
-        var bounds = GeometryDepthMask.computeBounds(positions);
+        var bounds = DepthBounds.read(positions);
         int buffer = glCreateBuffers();
         if (buffer == 0) throw new IllegalStateException("Unable to allocate Godforge ring depth geometry");
         try {
@@ -602,9 +604,9 @@ final class GodforgeScene {
     record VertexLayout(int stride, int posOffset, int uvOffset, int colorOffset, int normalOffset, boolean normalFloat) {}
     record StarLight(double x, double y, double z, float radius, float red, float green, float blue) {}
     record StarPlacement(StarLight light, int originX, int originZ) {}
-    private record DepthGeometry(int buffer, GeometryDepthMask.DepthBounds bounds) {}
+    private record DepthGeometry(int buffer, DepthBounds bounds) {}
     private record RingMesh(int sourceVboId, int sourceVertexCount, RemixMeshStore.Mesh nativeMesh,
-                            int depthBuffer, int depthVertices, GeometryDepthMask.DepthBounds bounds) {}
+                            int depthBuffer, int depthVertices, DepthBounds bounds) {}
     private record Part(TileEntity tile, int slot, RingMesh mesh, Matrix4f transform, int originX, int originZ) {}
 
     private static final class StarAccessor {

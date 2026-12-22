@@ -47,6 +47,13 @@ final class AtlasSpriteIndex<T extends AtlasSpriteIndex.Region> {
         return null;
     }
 
+    /** Called only after atlas indexing has finished. clear() detaches the old rows on reload. */
+    AtlasSpriteIndex<T> snapshot() {
+        var snapshot = new AtlasSpriteIndex<T>();
+        snapshot.rows = rows;
+        return snapshot;
+    }
+
     boolean isEmpty() { return rows == null; }
     void clear() { rows = null; }
 }

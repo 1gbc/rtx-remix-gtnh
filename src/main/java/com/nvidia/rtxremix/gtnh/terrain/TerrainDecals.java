@@ -21,6 +21,16 @@ final class TerrainDecals {
     }
 
     static List<TerrainSurface> split(List<TerrainSurface> sources, IIcon base, IIcon overlay, SpriteLookup sprites) {
+        return splitCaptured(sources, Bounds.of(base), Bounds.of(overlay), sprites);
+    }
+
+    record Bounds(float minU, float maxU, float minV, float maxV) {
+        static Bounds of(IIcon icon) {
+            return icon == null ? null : new Bounds(icon.getMinU(), icon.getMaxU(), icon.getMinV(), icon.getMaxV());
+        }
+    }
+
+    static List<TerrainSurface> splitCaptured(List<TerrainSurface> sources, Bounds base, Bounds overlay, SpriteLookup sprites) {
         boolean grass = base != null && overlay != null;
         if (!grass && sprites == null) return sources;
         var grassBases = new HashSet<Face>();
@@ -43,7 +53,7 @@ final class TerrainDecals {
                 if (!sprite.overlay()) {
                     if (batch.bases == null) batch.bases = new AtlasMaterials.DecalSprite[batch.quads];
                     batch.bases[quad] = sprite;
-                } else if (usesSprite(batch.bytes, batch.format, offset, sprite.icon())) {
+                } else if (usesSprite(batch.bytes, batch.format, offset, sprite.bounds())) {
                     var face = face(batch.bytes, batch.format, offset, corners);
                     if (face == null) continue;
                     if (batch.overlays == null) batch.overlays = new Face[batch.quads];
@@ -127,7 +137,7 @@ final class TerrainDecals {
             for (int quad = 0; quad < batch.quads; quad++) {
                 var sprite = batch.bases[quad];
                 int offset = quad * batch.quadBytes;
-                if (sprite == null || !usesSprite(batch.bytes, batch.format, offset, sprite.icon())) continue;
+                if (sprite == null || !usesSprite(batch.bytes, batch.format, offset, sprite.bounds())) continue;
                 var face = face(batch.bytes, batch.format, offset, corners);
                 if (face != null && overlays.replace(face, true) != null) matched = true;
             }
@@ -148,13 +158,13 @@ final class TerrainDecals {
                 || source.layer() == TerrainScene.Layer.MACHINE);
     }
 
-    private static boolean usesSprite(ByteBuffer bytes, TerrainVertexFormat format, int offset, IIcon icon) {
+    private static boolean usesSprite(ByteBuffer bytes, TerrainVertexFormat format, int offset, Bounds icon) {
         float tolerance = format == TerrainVertexFormat.COMPACT ? 1f / 131072 : 0f;
         for (int i = 0; i < 4; i++) {
             int vertex = offset + i * format.stride;
             float u = format.readUv(bytes, vertex, 0), v = format.readUv(bytes, vertex, 1);
-            if (!(u >= icon.getMinU() - tolerance && u <= icon.getMaxU() + tolerance
-                    && v >= icon.getMinV() - tolerance && v <= icon.getMaxV() + tolerance)) return false;
+            if (!(u >= icon.minU() - tolerance && u <= icon.maxU() + tolerance
+                    && v >= icon.minV() - tolerance && v <= icon.maxV() + tolerance)) return false;
         }
         return true;
     }

@@ -77,8 +77,8 @@ public final class RemixClient {
             || Boolean.getBoolean("rtxremix.gtnh.primaryTerrain") || Boolean.getBoolean("rtxremix.gtnh.sameFrameScene");
     private static final boolean PHYSICAL_GLASS = PRIMARY_SCENE && booleanProperty("rtxremix.gtnh.physicalGlass", true);
     private static final boolean MOD_FLUIDS = PHYSICAL_GLASS && booleanProperty("rtxremix.gtnh.modFluids", true);
-    private static final boolean CELERITAS_OFF_FRUSTUM_TERRAIN =
-            Boolean.getBoolean("rtxremix.gtnh.celeritasOffFrustumTerrain");
+    private static final String OFF_FRUSTUM_OVERRIDE =
+            System.getProperty("rtxremix.gtnh.celeritasOffFrustumTerrain");
 
     private RemixClient() {}
 
@@ -275,12 +275,12 @@ public final class RemixClient {
     public static boolean wantsTerrainCapture() { return wantsTerrain() && !terrainReload.pending(); }
 
     public static boolean wantsOffFrustumTerrainCapture() {
-        if (!CELERITAS_OFF_FRUSTUM_TERRAIN || !PRIMARY_SCENE || !wantsTerrainCapture() || worldRenderDepth != 1) {
-            return false;
-        }
+        if (!PRIMARY_SCENE || !wantsTerrainCapture() || worldRenderDepth != 1) return false;
         var mc = Minecraft.getMinecraft();
-        return mc != null && mc.theWorld != null && mc.theWorld == world && mc.renderViewEntity != null
-                && !mc.gameSettings.anaglyph && canCheckpointWorldRaster();
+        if (mc == null || mc.theWorld == null || mc.theWorld != world || mc.renderViewEntity == null
+                || mc.gameSettings.anaglyph || !canCheckpointWorldRaster()) return false;
+        if (OFF_FRUSTUM_OVERRIDE != null) return Boolean.parseBoolean(OFF_FRUSTUM_OVERRIDE);
+        return mc.gameSettings.renderDistanceChunks >= 12 && session.hasTerrainHeadroom();
     }
 
     public static boolean wantsWater() { return WATER_ENABLED; }
@@ -312,18 +312,11 @@ public final class RemixClient {
         var mc = Minecraft.getMinecraft();
         if (!wantsTerrainCapture() || mc.theWorld != world || mc.renderViewEntity == null) return;
         try {
+            if (!session.terrain.accepts(section, buildTime)) return;
             if (angelicaLoaded()) {
                 try {
-                    var classified = new ArrayList<TerrainScene.RawSurface>(surfaces.size());
-                    for (var surface : surfaces) {
-                        if (surface.layer() == TerrainScene.Layer.CUTOUT || surface.layer() == TerrainScene.Layer.SOLID) {
-                            classified.addAll(CeleritasTranslucentCapture.captureOpaque(mc.theWorld, section, surface,
-                                    session.terrain.optics(), PHYSICAL_GLASS && session.acceptsClearGlassCapture()));
-                        } else {
-                            classified.add(surface);
-                        }
-                    }
-                    surfaces = classified;
+                    surfaces = CeleritasTranslucentCapture.captureOpaque(mc.theWorld, section, surfaces,
+                            session.terrain.optics(), PHYSICAL_GLASS && session.acceptsClearGlassCapture());
                 } catch (RuntimeException | LinkageError error) {
                     session.failClearGlassCapture(error);
                     section = new TerrainSection(section.x(), section.y(), section.z(), section.owner(),

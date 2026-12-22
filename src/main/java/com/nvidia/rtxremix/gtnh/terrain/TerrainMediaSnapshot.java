@@ -6,7 +6,6 @@ import com.nvidia.rtxremix.gtnh.terrain.TerrainScene.Layer;
 import net.minecraft.block.Block;
 import net.minecraft.init.Blocks;
 import net.minecraft.world.World;
-import net.minecraft.world.chunk.Chunk;
 
 import java.nio.ByteBuffer;
 
@@ -30,23 +29,43 @@ final class TerrainMediaSnapshot {
     static TerrainMediaSnapshot capture(World world, TerrainSection section, TerrainOptics optics, boolean waterEnabled) {
         var provider = world.getChunkProvider();
         var greenScreen = Block.getBlockFromName("ExtraUtilities:greenscreen");
-        var chunks = new Chunk[9];
         int chunkX = section.x() >> 4, chunkZ = section.z() >> 4;
+        // Walk each chunk span once. A stretch of identical water, glass or stone only needs
+        // one classification, but metadata still distinguishes dyes, panes and mod fluids.
+        var snapshot = new TerrainMediaSnapshot(section);
+        Block last = null;
+        int lastMeta = -1, lastMedium = 0;
         for (int dz = -1; dz <= 1; dz++) {
             for (int dx = -1; dx <= 1; dx++) {
-                if (provider.chunkExists(chunkX + dx, chunkZ + dz)) {
-                    chunks[dx + 1 + (dz + 1) * 3] = provider.provideChunk(chunkX + dx, chunkZ + dz);
+                if (!provider.chunkExists(chunkX + dx, chunkZ + dz)) continue;
+                var storages = provider.provideChunk(chunkX + dx, chunkZ + dz).getBlockStorageArray();
+                int minZ = dz == 0 ? 0 : dz < 0 ? -1 : 16, maxZ = dz == 0 ? 15 : minZ;
+                int minX = dx == 0 ? 0 : dx < 0 ? -1 : 16, maxX = dx == 0 ? 15 : minX;
+                for (int y = -1; y <= 16; y++) {
+                    int wy = section.y() + y;
+                    int cy = wy >> 4;
+                    if (cy < 0 || cy >= storages.length) continue;
+                    var storage = storages[cy];
+                    if (storage == null || storage.isEmpty()) continue;
+                    for (int z = minZ; z <= maxZ; z++) {
+                        int offset = index(minX, y, z);
+                        for (int x = minX; x <= maxX; x++, offset++) {
+                            var block = storage.getBlockByExtId(x & 15, wy & 15, z & 15);
+                            if (block == null || block == Blocks.air) continue;
+                            int meta = storage.getExtBlockMetadata(x & 15, wy & 15, z & 15);
+                            if (last != block || lastMeta != meta) {
+                                last = block;
+                                lastMeta = meta;
+                                lastMedium = block == greenScreen ? GREEN_SCREEN_CONTACT
+                                        : mediumFor(block, meta, optics, waterEnabled);
+                            }
+                            snapshot.media[offset] = (byte) lastMedium;
+                        }
+                    }
                 }
             }
         }
-        return capture(section, (x, y, z) -> {
-            var chunk = chunks[((x >> 4) - chunkX + 1) + ((z >> 4) - chunkZ + 1) * 3];
-            if (chunk == null || y < 0 || y >= 256) return TranslucentMediaBoundary.NO_MEDIUM;
-            int localX = x & 15, localZ = z & 15;
-            var block = chunk.getBlock(localX, y, localZ);
-            if (greenScreen != null && block == greenScreen) return GREEN_SCREEN_CONTACT;
-            return mediumFor(block, chunk.getBlockMetadata(localX, y, localZ), optics, waterEnabled);
-        });
+        return snapshot;
     }
 
     static int mediumFor(Block block, int meta, TerrainOptics optics, boolean waterEnabled) {

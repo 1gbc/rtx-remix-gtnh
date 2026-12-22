@@ -34,7 +34,14 @@ final class TerrainAssetRetirementQueue<T> {
     int size() { return meshes.size(); }
 
     void releaseReady() {
-        for (int i = 0; i < RELEASES_PER_FRAME; i++) {
+        // A renderer replacement can detach thousands of instances in one frame. Empty
+        // already presented work faster when it blocks new uploads, never before its fence.
+        if (meshes.isEmpty()) return;
+        boolean pressure = !hasUploadBudget() || meshes.size() > 128;
+        long start = pressure ? System.nanoTime() : 0;
+        int limit = pressure ? 256 : RELEASES_PER_FRAME;
+        for (int i = 0; i < limit; i++) {
+            if (i >= RELEASES_PER_FRAME && System.nanoTime() - start >= 1_600_000L) break;
             var mesh = meshes.peekFirst();
             if (mesh == null || mesh.eligibleFrame() > presentedFrames) return;
             releaseFirst(mesh);

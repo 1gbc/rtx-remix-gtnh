@@ -1,5 +1,7 @@
 package com.nvidia.rtxremix.gtnh.client;
 
+import com.nvidia.rtxremix.gtnh.terrain.DepthBounds;
+
 import com.nvidia.rtxremix.CameraInfoParameterizedEXT;
 import com.nvidia.rtxremix.core.CompositeDepthFrame;
 import com.nvidia.rtxremix.core.SceneCamera;
@@ -209,7 +211,7 @@ final class RenderOwnershipProbe {
             int depth = glCreateBuffers();
             try {
                 require(glIsBuffer(depth), "chest depth buffer allocated");
-                meshes.put(null, meshConstructor.newInstance(null, depth, 0, GeometryDepthMask.DepthBounds.UNBOUNDED));
+                meshes.put(null, meshConstructor.newInstance(null, depth, 0, DepthBounds.UNBOUNDED));
                 release.invoke(texture);
                 require(meshes.isEmpty() && !glIsBuffer(depth), "chest close releases its depth buffer");
             } finally {
@@ -1835,7 +1837,46 @@ final class RenderOwnershipProbe {
         System.out.println("PASS shared opaque depth snapshot, hex format " + Integer.toHexString(format));
     }
 
+    private static void verifySectionDraws() {
+        int buffer = glCreateBuffers();
+        float[] triangles = {
+                0f,0f,0f, 8f,0f,0f, 8f,8f,0f,
+                0f,0f,0f, 8f,8f,0f, 0f,8f,0f
+        };
+        float[] page = new float[triangles.length*2];
+        System.arraycopy(triangles,0,page,triangles.length,triangles.length);
+        glNamedBufferStorage(buffer,page,0);
+        try (var mask = new GeometryDepthMask()) {
+            var camera = new SceneCamera();
+            camera.update(new Matrix4f(),new Matrix4f().ortho(-24,24,-6,12,1,80),0.5,0.75,0.25);
+            TerrainScene.DepthStorage storage = (start,count) -> {};
+            var expected = new float[96*36*2];
+            var actual = new float[expected.length];
+            for (int count : new int[]{1,101}) {
+                var glass = new java.util.ArrayList<TerrainScene.DepthGeometry>();
+                for (int i=0; i<3; i++) for (int j=0; j<count; j++) {
+                    glass.add(new TerrainScene.DepthGeometry(buffer,6,16*(i-1),0,-16-i*4,6,count == 1 ? null : storage));
+                }
+                int label = mask.renderPhysicalTranslucency(96,36,camera,List.of(),glass,List.of(),0,false);
+                glGetTextureImage(label,0,GL_RG,GL_FLOAT,count == 1 ? expected : actual);
+            }
+            require(expected[2*(14*96+54)] < 1f && Arrays.equals(expected,actual), "page offsets and scalar depths agree");
+            require(mask.savedSectionDraws() >= 299, "multi-draw crosses uniform batches");
+            var unresolved = new java.util.ArrayList<TerrainSection.Build>();
+            for (int i=0; i<200; i++) unresolved.add(new TerrainSection.Build(-16,0,-32,new Object(),i));
+            int pending = mask.renderTranslucentFallback(96,36,camera,List.of(),unresolved,false);
+            var marked = new float[96*36];
+            glGetTextureImage(pending,0,GL_DEPTH_COMPONENT,GL_FLOAT,marked);
+            require(marked[14*96+30] < 1f && marked[14*96+87] == 1f, "instanced bounds preserve adjacent pixels");
+            require(glGetError() == GL_NO_ERROR, "section batching GL errors");
+            System.out.println("PASS multi-draw terrain masks, instanced unresolved bounds and subrange offsets");
+        } finally {
+            glDeleteBuffers(buffer);
+        }
+    }
+
     private static void verifyTranslucentMaskReuse() {
+        verifySectionDraws();
         int buffer = glCreateBuffers(), preview = glCreateTextures(GL_TEXTURE_2D);
         float[] triangles = {
                 -8f, -5f, -20f, 8f, -5f, -20f, 8f, 5f, -20f,
@@ -1909,6 +1950,13 @@ final class RenderOwnershipProbe {
             int resized = mask.renderWater(32, 16, camera, glass, true);
             require(glGetTextureLevelParameteri(resized, 0, GL_TEXTURE_WIDTH) == 32
                     && mask.reusedTranslucentMasks() == 5, "viewport resize invalidates the cache");
+            int fallback = mask.renderTranslucentFallback(32, 16, camera, glass, List.of(), true);
+            require(fallback != 0 && mask.reusedTranslucentMasks() == 5, "backface modes cannot share a water texture");
+            require(mask.renderTranslucentFallback(32, 16, camera, glass, List.of(), true) == fallback
+                    && mask.reusedTranslucentMasks() == 6, "stationary fallback masks reuse identical geometry");
+            mask.renderTranslucentFallback(32, 16, camera, glass,
+                    List.of(new TerrainSection.Build(0, 0, -16, new Object(), 1)), true);
+            require(mask.reusedTranslucentMasks() == 6, "pending sections invalidate fallback depth");
             require(glGetError() == GL_NO_ERROR, "translucent mask cache OpenGL state");
         } finally {
             glDeleteTextures(preview);
@@ -2457,6 +2505,44 @@ final class RenderOwnershipProbe {
             }
             glTextureParameteri(rays, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
             glTextureParameteri(rays, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            // A reconstructed spike on either side of loaded terrain must not form a white outline.
+            composite.setNativeRtxSky(true);
+            for (int edge : new int[]{4, 5}) {
+                glClearTexImage(host, 0, GL_RGBA, GL_FLOAT, stack.floats(0.2f,0.3f,0.4f,1f));
+                glClearTexImage(rays, 0, GL_RED, GL_FLOAT, stack.floats(OPAQUE));
+                glClearTexImage(color, 0, GL_RGBA, GL_FLOAT, stack.floats(0.3f,0.4f,0.5f,1f));
+                glClearTexSubImage(color, 0, 5, 0, 0, 4, 9, 1, GL_RGBA, GL_FLOAT, stack.floats(0.52f,0.63f,0.71f,1f));
+                glClearTexSubImage(color, 0, edge, 0, 0, 1, 9, 1, GL_RGBA, GL_FLOAT, stack.floats(0.81f,0.88f,0.91f,1f));
+                composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.COVERED_WITH_COLOR);
+                require(composite.drawTerrain(target, color, rays, 0.05f, 256f, false,
+                        0, 0, null, false, true, null, false), "native sky edge composite");
+                require(readColor(edge,4) == readColor(7,4), "remove both sides of a neutral sky spike");
+            }
+            composite.setNativeRtxSky(false);
+            glClearTexImage(depth, 0, GL_DEPTH_COMPONENT, GL_FLOAT, stack.floats(OPAQUE));
+            glClearTexImage(color, 0, GL_RGBA, GL_FLOAT, stack.floats(0.8f,0.8f,0.8f,1f));
+            var coverage = new SectionColorCoverage();
+            var camera = new CameraInfoParameterizedEXT();
+            camera.position.x = 12f;
+            camera.position.y = 8f;
+            camera.position.z = 8f;
+            camera.forward.z = 1f;
+            camera.right.x = camera.up.y = 1f;
+            int last = 0;
+            for (int i = 0; i < 4; i++) {
+                glClearTexImage(host, 0, GL_RGBA, GL_FLOAT, stack.floats(0f,0f,0f,1f));
+                coverage.reset(12, 8, true);
+                coverage.mark(0, 0, 0, true);
+                coverage.mark(16, 0, 0, i != 0);
+                composite.captureTerrainPreview(target, false);
+                composite.setSectionColorCoverage(coverage,camera,0,0);
+                require(composite.drawTerrain(target, color, rays, 0.05f, 256f, false,
+                        0, 0, null, false, true, null, false), "streaming terrain");
+                int now = readColor(4,4) & 255;
+                require(now > last, "the transition must brighten monotonically through the handoff " + i);
+                last = now;
+            }
+            require(last == 204, "settled surface uses full RTX radiance");
             // The raster sees a second leaf instead of sky on the right.
             glClearTexImage(depth, 0, GL_DEPTH_COMPONENT, GL_FLOAT, stack.floats(0.96f));
             glClearTexSubImage(depth, 0, 0, 0, 0, 5, 9, 1, GL_DEPTH_COMPONENT, GL_FLOAT, stack.floats(OPAQUE));

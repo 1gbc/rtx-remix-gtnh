@@ -21,20 +21,20 @@ public final class CeleritasTerrainCoverage {
         return pass.name().equals("solid") || pass.name().equals("cutout_mipped");
     }
 
-    /**
-     * Keep sections that Celeritas marks visible, off-frustum sections within render distance (for reflections/shadows),
-     * and interior in-frustum sections well inside render distance so async occlusion lag or graph occlusion cannot
-     * hide and pop whole local chunks when moving back and forth. Only the outer 2-chunk horizon ring defers to
-     * Celeritas's published visibility snapshot.
-     */
-    public static boolean shouldKeepSection(boolean hostVisible, boolean withinFrustum, boolean withinRenderDistance,
-            boolean withinInteriorDistance) {
-        if (hostVisible) return true;
-        if (!withinRenderDistance) return false;
-        return !withinFrustum || withinInteriorDistance;
+    @FunctionalInterface
+    public interface SectionVisibility {
+        boolean test(int x, int y, int z);
     }
 
-    /** These renderers can blend against the terrain without writing depth. */
+    /** Keep all shadow casters and reflectors in range, even when the host rotates its frustum.
+     * Let the host add any sections it still draws across the distance boundary. */
+    public static Predicate<TerrainSection> residentRange(SectionVisibility inRange, SectionVisibility hostVisible) {
+        return section -> {
+            int x = section.x() >> 4, y = section.y() >> 4, z = section.z() >> 4;
+            return inRange.test(x, y, z) || hostVisible.test(x, y, z);
+        };
+    }
+
     public static boolean hasBlockEntityDraws(AngelicaRenderSectionManager manager) {
         if (!manager.getSectionsWithGlobalEntities().isEmpty()) return true;
         var lists = manager.getRenderLists().iterator(false);
@@ -127,8 +127,7 @@ public final class CeleritasTerrainCoverage {
                 if (storage.getSliceMask(index) == 0) continue;
                 var section = region.getSection(index);
                 if (!(section instanceof CeleritasTerrainBuild version) || section.isDisposed()) return null;
-                builds.add(new TerrainSection.Build(section.getOriginX(), section.getOriginY(), section.getOriginZ(),
-                        section, version.remixGtnh$meshVersion()));
+                builds.add(version.remixGtnh$build(section.getOriginX(), section.getOriginY(), section.getOriginZ()));
             }
         }
         return builds;
@@ -162,8 +161,8 @@ public final class CeleritasTerrainCoverage {
     }
 
     private static boolean hasOpaqueData(RenderRegion region, List<TerrainRenderPass> passes, int index) {
-        for (var pass : passes) {
-            var storage = region.getStorage(pass);
+        for (int i = 0; i < passes.size(); i++) {
+            var storage = region.getStorage(passes.get(i));
             if (storage != null && storage.getSliceMask(index) != 0) return true;
         }
         return false;

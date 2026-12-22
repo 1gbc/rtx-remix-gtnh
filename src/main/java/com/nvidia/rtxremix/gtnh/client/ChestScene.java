@@ -1,5 +1,7 @@
 package com.nvidia.rtxremix.gtnh.client;
 
+import com.nvidia.rtxremix.gtnh.terrain.DepthBounds;
+
 import com.nvidia.rtxremix.MaterialInfo;
 import com.nvidia.rtxremix.MaterialInfoOpaqueEXT;
 import com.nvidia.rtxremix.TextureFormat;
@@ -286,7 +288,7 @@ final class ChestScene {
     }
 
     private static DepthGeometry uploadDepthGeometry(FloatBuffer positions) {
-        var bounds = GeometryDepthMask.computeBounds(positions);
+        var bounds = DepthBounds.read(positions);
         int buffer = glCreateBuffers();
         if (buffer == 0) throw new IllegalStateException("Unable to allocate chest depth geometry");
         try {
@@ -336,8 +338,8 @@ final class ChestScene {
         }
     }
 
-    private record DepthGeometry(int buffer, GeometryDepthMask.DepthBounds bounds) {}
+    private record DepthGeometry(int buffer, DepthBounds bounds) {}
     private record ChestMesh(RemixMeshStore.Mesh nativeMesh, int depthBuffer, int depthVertices,
-                             GeometryDepthMask.DepthBounds bounds) {}
+                             DepthBounds bounds) {}
     private record Part(TileEntity chest, int slot, ChestMesh mesh, Matrix4f transform, int originX, int originZ) {}
 }

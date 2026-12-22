@@ -110,7 +110,7 @@ final class TerrainFaceLayers {
             for (int quad = 0; quad < quadCount; quad++) {
                 int first = quad * QUAD_BYTES;
                 ModLampColors.Fixture fixture = null;
-                if (lampLayer) {
+                if (lampLayer && original.getInt(first + 40) == 0) {
                     var face = face(original, first);
                     int owner = faceOwner(face);
                     if (owner >= 0) {
@@ -214,6 +214,8 @@ final class TerrainFaceLayers {
         AtlasMaterials.Ae2Face[] faces = null;
         for (int quad = 0; quad < quads; quad++) {
             int first = 4 * quad * stride;
+            // Tiled terrain UVs can extend beyond the sprite. They are never AE2 parts.
+            if (prepared && bytes.getInt(first + 40) != 0) continue;
             int opposite = first + 2 * stride;
             float u = prepared ? (bytes.getFloat(first + 24) + bytes.getFloat(opposite + 24)) * 0.5f
                     : (format.readUv(bytes, first, 0) + format.readUv(bytes, opposite, 0)) * 0.5f;

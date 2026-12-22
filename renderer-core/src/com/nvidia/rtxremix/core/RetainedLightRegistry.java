@@ -2,14 +2,15 @@ package com.nvidia.rtxremix.core;
 
 import com.nvidia.rtxremix.LightInfo;
 
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
 
 /** Associates host sources with stable Remix IDs on the render thread. */
 public final class RetainedLightRegistry<K, S> {
-    private final Map<K, Entry<S>> lights = new HashMap<>();
+    // Keep the native submission order of surviving lights stable across spatial budget changes.
+    private final Map<K, Entry<S>> lights = new LinkedHashMap<>();
     private final RemixLightStore store;
     private final Function<S, LightInfo> describe;
 

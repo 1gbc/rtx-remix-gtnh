@@ -1,5 +1,7 @@
 package com.nvidia.rtxremix.gtnh.client;
 
+import com.nvidia.rtxremix.gtnh.terrain.DepthBounds;
+
 import com.nvidia.rtxremix.core.SceneCamera;
 import com.nvidia.rtxremix.core.TerrainSection;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
@@ -13,6 +15,8 @@ import org.lwjgl.system.MemoryStack;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
+import java.nio.IntBuffer;
+import java.util.IdentityHashMap;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -26,15 +30,20 @@ final class GeometryDepthMask implements AutoCloseable {
     // Leave room for the section uniforms within the minimum vertex uniform limit.
     private static final int MAX_SHAPE_INSTANCES = 32;
     private static final int MIN_SHAPE_INSTANCES = 3;
+    private static final int MAX_SECTION_DRAWS = 96;
+    private final boolean drawId = org.lwjgl.opengl.GL.getCapabilities().GL_ARB_shader_draw_parameters;
     private static final int MATRIX_FLOATS = 16;
     private static final int[] BOX_TRIANGLES = {
             0, 2, 3, 0, 3, 1, 4, 5, 7, 4, 7, 6,
             0, 4, 6, 0, 6, 2, 1, 3, 7, 1, 7, 5,
             0, 1, 5, 0, 5, 4, 2, 6, 7, 2, 7, 3
     };
-    private static final String VERTEX = """
+    private final String vertex = """
             #version 330 core
+            %s
             layout(location = 0) in vec3 position;
+            uniform vec3 drawOffsets[%d];
+            uniform int sectionBatch;
             uniform mat4 modelToClip;
             uniform mat4 shapeToClip[%d];
             uniform bool instancedShapes;
@@ -44,9 +53,14 @@ final class GeometryDepthMask implements AutoCloseable {
                 // Match the slight expansion in Forge's chunk display lists.
                 vec3 vertex = expandSection ? (position + 8.0) * 1.000001 - 8.0 : position;
                 mat4 transform = instancedShapes ? shapeToClip[gl_InstanceID] : modelToClip;
-                gl_Position = transform * vec4(vertex + sectionOffset, 1.0);
+                vec3 offset = sectionOffset;
+                if (sectionBatch == 1) offset = drawOffsets[gl_InstanceID];
+                %s
+                gl_Position = transform * vec4(vertex + offset, 1.0);
             }
-            """.formatted(MAX_SHAPE_INSTANCES);
+            """.formatted(drawId ? "#extension GL_ARB_shader_draw_parameters : require" : "",
+                    MAX_SECTION_DRAWS, MAX_SHAPE_INSTANCES,
+                    drawId ? "if (sectionBatch == 2) offset = drawOffsets[gl_DrawIDARB];" : "");
     private static final String FRAGMENT = """
             #version 330 core
             uniform float glassSurface;
@@ -63,11 +77,19 @@ final class GeometryDepthMask implements AutoCloseable {
     private final boolean compatibilityProfile =
             (glGetInteger(GL_CONTEXT_PROFILE_MASK) & GL_CONTEXT_COMPATIBILITY_PROFILE_BIT) != 0;
     private final int clipDistances = glGetInteger(GL_MAX_CLIP_DISTANCES);
-    private final int program = GlProgram.graphics(VERTEX, FRAGMENT);
+    private final int program = GlProgram.graphics(vertex, FRAGMENT);
     private final int matrix = glGetUniformLocation(program, "modelToClip");
     private final int shapeMatrices = glGetUniformLocation(program, "shapeToClip[0]");
     private final int instancedShapes = glGetUniformLocation(program, "instancedShapes");
     private final int sectionOffset = glGetUniformLocation(program, "sectionOffset");
+    private final int sectionBatch = glGetUniformLocation(program, "sectionBatch");
+    private final int drawOffsets = glGetUniformLocation(program, "drawOffsets[0]");
+    private final IdentityHashMap<TerrainScene.DepthStorage, SectionDraws> buffers = new IdentityHashMap<>();
+    private final ArrayList<SectionDraws> batches = new ArrayList<>();
+    private final SectionDraws boxes = new SectionDraws();
+    private long savedSectionDraws;
+
+    long savedSectionDraws() { return savedSectionDraws; }
     private final int expandSection = glGetUniformLocation(program, "expandSection");
     private final int glassSurface = glGetUniformLocation(program, "glassSurface");
     private final int vao = glCreateVertexArrays();
@@ -387,13 +409,14 @@ final class GeometryDepthMask implements AutoCloseable {
         private double x, y, z;
         private boolean hasView;
         private boolean forgeExpansion;
+        private boolean fallbackOnly;
         private SurfaceMode mode;
         private float farPlane;
         private int texture;
 
         void clear() {
             texture = 0;
-            hasView = false;
+            hasView = fallbackOnly = false;
             farPlane = 0f;
             water.clear();
             glass.clear();
@@ -429,10 +452,14 @@ final class GeometryDepthMask implements AutoCloseable {
 
         boolean matches(List<TerrainScene.DepthGeometry> water, List<TerrainScene.DepthGeometry> glass,
                 List<TerrainScene.DepthGeometry> clearGlass, boolean forgeExpansion, SurfaceMode mode, float farPlane) {
-            return texture != 0 && this.mode == mode && this.forgeExpansion == forgeExpansion
+            return !fallbackOnly && texture != 0 && this.mode == mode && this.forgeExpansion == forgeExpansion
                     && Float.floatToRawIntBits(this.farPlane) == Float.floatToRawIntBits(farPlane)
                     && sameMeshes(this.water, water) && sameMeshes(this.glass, glass)
                     && sameMeshes(this.clearGlass, clearGlass);
+        }
+
+        boolean matchesFallback(List<TerrainScene.DepthGeometry> meshes, boolean expanded) {
+            return fallbackOnly && texture != 0 && forgeExpansion == expanded && sameMeshes(water, meshes);
         }
 
         private static boolean sameMeshes(List<TerrainScene.DepthGeometry> previous, List<TerrainScene.DepthGeometry> current) {
@@ -448,16 +475,25 @@ final class GeometryDepthMask implements AutoCloseable {
 
     int renderTranslucentFallback(int frameWidth, int frameHeight, SceneCamera camera,
             List<TerrainScene.DepthGeometry> geometry, List<TerrainSection.Build> unresolved, boolean forgeExpansion) {
+        boolean stable = reuseTranslucentMasks && (unresolved == null || unresolved.isEmpty());
+        if (stable && stableTranslucentView(frameWidth, frameHeight, camera)
+                && cachedTranslucency.matchesFallback(geometry, forgeExpansion)) return reusedTranslucentMask();
         var projection = camera.rasterProjection();
         frustum.set(projection);
         boolean hasGeometry = hasVisibleSection(camera, geometry);
         boolean hasUnresolved = hasVisibleBounds(camera, unresolved);
         if (!hasGeometry && !hasUnresolved) return 0;
-        return render(frameWidth, frameHeight, false, forgeExpansion, SurfaceMode.DEPTH_ONLY, () -> {
+        int mask = render(frameWidth, frameHeight, false, forgeExpansion, SurfaceMode.DEPTH_ONLY, () -> {
             setTransform(projection);
             if (hasGeometry) drawSections(camera, geometry, true);
             if (hasUnresolved) drawSectionBounds(camera, unresolved);
         });
+        if (stable && mask != 0 && standardTranslucentDepthState()) {
+            cachedTranslucency.recordView(camera);
+            cachedTranslucency.save(mask, geometry, null, null, forgeExpansion, SurfaceMode.DEPTH_ONLY, 0f);
+            cachedTranslucency.fallbackOnly = true;
+        }
+        return mask;
     }
 
     static boolean nearSectionBounds(SceneCamera camera, TerrainSection.Build section) {
@@ -486,44 +522,17 @@ final class GeometryDepthMask implements AutoCloseable {
             }
         }
         glUniform1i(expandSection, 0);
+        glUniform1i(sectionBatch, 1);
+        bindPositionBuffer(sectionBounds);
+        boxes.reset(sectionBounds);
         for (var section : unresolved) {
             camera.rasterOffset(section.x(), section.y(), section.z(), rasterOffset);
             if (!sectionInFrustum(frustum, rasterOffset.x, rasterOffset.y, rasterOffset.z)) continue;
-            glUniform3f(sectionOffset, rasterOffset.x, rasterOffset.y, rasterOffset.z);
-            draw(sectionBounds, BOX_TRIANGLES.length);
+            boxes.add(0, BOX_TRIANGLES.length, rasterOffset);
+            if (boxes.count() == MAX_SECTION_DRAWS) flush(boxes, true);
         }
-    }
-
-    record DepthBounds(float minX, float minY, float minZ, float maxX, float maxY, float maxZ) {
-        static final DepthBounds UNBOUNDED = new DepthBounds(
-                Float.NaN, Float.NaN, Float.NaN, Float.NaN, Float.NaN, Float.NaN);
-
-        boolean valid() {
-            return Float.isFinite(minX) && Float.isFinite(minY) && Float.isFinite(minZ)
-                    && Float.isFinite(maxX) && Float.isFinite(maxY) && Float.isFinite(maxZ)
-                    && minX <= maxX && minY <= maxY && minZ <= maxZ;
-        }
-    }
-
-    static DepthBounds computeBounds(FloatBuffer positions) {
-        if (positions == null || positions.remaining() < 3) return DepthBounds.UNBOUNDED;
-        float minX = Float.POSITIVE_INFINITY, minY = Float.POSITIVE_INFINITY, minZ = Float.POSITIVE_INFINITY;
-        float maxX = Float.NEGATIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY, maxZ = Float.NEGATIVE_INFINITY;
-        int start = positions.position();
-        int end = positions.limit();
-        for (int i = start; i + 2 < end; i += 3) {
-            float x = positions.get(i);
-            float y = positions.get(i + 1);
-            float z = positions.get(i + 2);
-            if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)) return DepthBounds.UNBOUNDED;
-            if (x < minX) minX = x;
-            if (x > maxX) maxX = x;
-            if (y < minY) minY = y;
-            if (y > maxY) maxY = y;
-            if (z < minZ) minZ = z;
-            if (z > maxZ) maxZ = z;
-        }
-        return minX <= maxX ? new DepthBounds(minX, minY, minZ, maxX, maxY, maxZ) : DepthBounds.UNBOUNDED;
+        flush(boxes, true);
+        glUniform1i(sectionBatch, 0);
     }
 
     static boolean boxInClipFrustum(Matrix4fc modelToClip, DepthBounds bounds) {
@@ -564,11 +573,21 @@ final class GeometryDepthMask implements AutoCloseable {
                 x + 16 + BOUNDS_PADDING, y + 16 + BOUNDS_PADDING, z + 16 + BOUNDS_PADDING);
     }
 
+    static boolean meshInFrustum(FrustumIntersection frustum, TerrainScene.DepthGeometry mesh, float x, float y, float z) {
+        var b = mesh.bounds();
+        if (b == null) return sectionInFrustum(frustum, x, y, z);
+        if (b == DepthBounds.UNBOUNDED) return true;
+        // Extra margin covers Forge's expansion and floating-point camera offsets.
+        float pad = 1f / 64f;
+        return frustum.testAab(x + b.minX() - pad, y + b.minY() - pad, z + b.minZ() - pad,
+                x + b.maxX() + pad, y + b.maxY() + pad, z + b.maxZ() + pad);
+    }
+
     private boolean hasVisibleSection(SceneCamera camera, List<TerrainScene.DepthGeometry> geometry) {
         if (geometry == null || geometry.isEmpty()) return false;
         for (var mesh : geometry) {
             camera.rasterOffset(mesh.x(), mesh.y(), mesh.z(), rasterOffset);
-            if (sectionInFrustum(frustum, rasterOffset.x, rasterOffset.y, rasterOffset.z)) return true;
+            if (meshInFrustum(frustum, mesh, rasterOffset.x, rasterOffset.y, rasterOffset.z)) return true;
         }
         return false;
     }
@@ -629,15 +648,83 @@ final class GeometryDepthMask implements AutoCloseable {
         return mask;
     }
 
+    private static final class SectionDraws {
+        private final ByteBuffer bytes = ByteBuffer.allocateDirect(MAX_SECTION_DRAWS * 20).order(ByteOrder.nativeOrder());
+        private final IntBuffer first = bytes.slice(0, MAX_SECTION_DRAWS * 4).order(ByteOrder.nativeOrder()).asIntBuffer();
+        private final IntBuffer vertices = bytes.slice(MAX_SECTION_DRAWS * 4, MAX_SECTION_DRAWS * 4)
+                .order(ByteOrder.nativeOrder()).asIntBuffer();
+        private final FloatBuffer offsets = bytes.slice(MAX_SECTION_DRAWS * 8, MAX_SECTION_DRAWS * 12)
+                .order(ByteOrder.nativeOrder()).asFloatBuffer();
+        private int buffer;
+
+        void reset(int buffer) {
+            this.buffer = buffer;
+            first.clear();
+            vertices.clear();
+            offsets.clear();
+        }
+
+        int count() { return first.position(); }
+
+        void add(int start, int count, Vector3f offset) {
+            first.put(start);
+            vertices.put(count);
+            offsets.put(offset.x).put(offset.y).put(offset.z);
+        }
+    }
+
+    private void flush(SectionDraws draws, boolean bounds) {
+        int count = draws.count();
+        if (count == 0) return;
+        bindPositionBuffer(draws.buffer);
+        glUniform3fv(drawOffsets, draws.offsets.flip());
+        if (bounds) glDrawArraysInstanced(GL_TRIANGLES, 0, BOX_TRIANGLES.length, count);
+        else glMultiDrawArrays(GL_TRIANGLES, draws.first.flip(), draws.vertices.flip());
+        savedSectionDraws += count - 1;
+        draws.reset(draws.buffer);
+    }
+
     private void drawSections(SceneCamera camera, List<TerrainScene.DepthGeometry> geometry, boolean cullSections) {
-        for (var mesh : geometry) {
-            camera.rasterOffset(mesh.x(), mesh.y(), mesh.z(), rasterOffset);
-            float x = rasterOffset.x;
-            float y = rasterOffset.y;
-            float z = rasterOffset.z;
-            if (cullSections && !sectionInFrustum(frustum, x, y, z)) continue;
-            glUniform3f(sectionOffset, x, y, z);
-            draw(mesh.buffer(), mesh.vertices());
+        // Group only within one depth class. Equal-depth water/colored glass/clear glass retain
+        // their original pass order. Offset arithmetic stays identical to the scalar draw.
+        boolean batch = drawId && geometry.size() >= 3;
+        int used = 0;
+        boolean multi = false;
+        try {
+            for (var mesh : geometry) {
+                camera.rasterOffset(mesh.x(), mesh.y(), mesh.z(), rasterOffset);
+                if (cullSections && !meshInFrustum(frustum, mesh, rasterOffset.x, rasterOffset.y, rasterOffset.z)) continue;
+                if (!batch || mesh.storage() == null) {
+                    if (multi) {
+                        glUniform1i(sectionBatch, 0);
+                        multi = false;
+                    }
+                    glUniform3f(sectionOffset, rasterOffset.x, rasterOffset.y, rasterOffset.z);
+                    bindPositionBuffer(mesh.buffer());
+                    glDrawArrays(GL_TRIANGLES, mesh.first(), mesh.vertices());
+                    continue;
+                }
+                var draws = buffers.get(mesh.storage());
+                if (draws == null) {
+                    if (used == batches.size()) batches.add(new SectionDraws());
+                    draws = batches.get(used++);
+                    draws.reset(mesh.buffer());
+                    buffers.put(mesh.storage(), draws);
+                }
+                draws.add(mesh.first(), mesh.vertices(), rasterOffset);
+                if (draws.count() == MAX_SECTION_DRAWS) {
+                    if (!multi) glUniform1i(sectionBatch, 2);
+                    multi = true;
+                    flush(draws, false);
+                }
+            }
+            if (used != 0) {
+                glUniform1i(sectionBatch, 2);
+                for (int i = 0; i < used; i++) flush(batches.get(i), false);
+                glUniform1i(sectionBatch, 0);
+            }
+        } finally {
+            buffers.clear();
         }
     }
 
@@ -740,6 +827,7 @@ final class GeometryDepthMask implements AutoCloseable {
                 glClearNamedFramebufferfv(framebuffer, GL_DEPTH, 0, stack.floats(1f));
                 glUseProgram(program);
                 glUniform1f(glassSurface, 0f);
+                glUniform1i(sectionBatch, 0);
                 glUniform1i(expandSection, forgeExpansion ? 1 : 0);
                 glUniform3f(sectionOffset, 0, 0, 0);
                 glBindVertexArray(vao);

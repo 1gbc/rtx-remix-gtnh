@@ -32,6 +32,7 @@ import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.List;
 import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 
 
 import static org.lwjgl.opengl.GL45C.*;
@@ -46,10 +47,13 @@ public final class TerrainScene {
     private final RemixMeshStore terrainMeshes;
     private final MeshUploader meshUploader;
     private final BlockLights lights;
+    private final SectionDepthBuffers depthBuffers = new SectionDepthBuffers();
     private final EntityLights entityLights;
     private final WaterMaterial waterMaterial;
     private final Path gameDirectory;
     private final boolean physicalGlassEnabled;
+    private final Predicate<TerrainSection> visibleMiss;
+    private UnaryOperator<List<TerrainSurface>> partition;
     private final ChunkManager<Minecraft, TerrainSurface, DepthGeometry, SectionData> chunks;
     private final InstanceInfoBlendEXT terrainBlend =
             InstanceInfoBlendEXT.textureTimesVertexColorAlphaTest(TerrainAtlas.CUTOUT_ALPHA_THRESHOLD);
@@ -81,7 +85,8 @@ public final class TerrainScene {
     private long rejectedSections;
 
     public TerrainScene(RemixAPI api, MeshUploader meshUploader, RendererScene rendererScene, Path gameDirectory,
-            boolean physicalGlassEnabled, boolean modFluids) {
+            boolean physicalGlassEnabled, boolean modFluids, Predicate<TerrainSection> visibleMiss) {
+        this.visibleMiss = visibleMiss;
         this.api = api;
         this.meshUploader = meshUploader;
         this.rendererScene = rendererScene;
@@ -110,8 +115,9 @@ public final class TerrainScene {
         return optics;
     }
 
+    public boolean accepts(TerrainSection section, int buildTime) { return chunks.accepts(section, buildTime); }
+
     public void accept(TerrainSection section, int buildTime, List<RawSurface> sources, World world, boolean waterEnabled) {
-        if (!chunks.accepts(section, buildTime)) return;
 
         long bytes = 0;
         long preparedBytes = 0;
@@ -266,18 +272,30 @@ public final class TerrainScene {
     public List<DepthGeometry> distantLeaves() { return distantLeaves; }
 
     private final class CapturedTerrain implements ChunkManager.Host<Minecraft, TerrainSurface, DepthGeometry, SectionData> {
+        @Override public Predicate<TerrainSection> streamingPriority() { return visibleMiss; }
+
         @Override
         public boolean prepareMaterials(Minecraft game) {
             if (atlas == null) atlas = TerrainAtlas.acquire(game, api, rendererScene, () -> nextHash++, optics());
-            return atlas != null;
+            if (atlas == null) return false;
+            if (partition == null) {
+                var base = TerrainDecals.Bounds.of(Blocks.grass.getIcon(2, 0));
+                var overlay = TerrainDecals.Bounds.of(BlockGrass.getIconSideOverlay());
+                var index = atlas.pbr.partitionIndex();
+                var tiles = canTileStaticFaces() ? atlas.pbr.staticTiles() : null;
+                partition = sources -> {
+                    var split = partitionSurfaces(sources, index, base, overlay);
+                    return tiles == null ? split : tiles.merge(split);
+                };
+            }
+            return true;
         }
 
         @Override public List<TerrainSurface> splitSurfaces(List<TerrainSurface> surfaces) {
-            var split = mergeMachineSurfaces(splitCeleritasAtlasLayers(
-                    TerrainDecals.split(surfaces, Blocks.grass.getIcon(2, 0), BlockGrass.getIconSideOverlay(),
-                            atlas.pbr.hasSpriteDecals() ? atlas.pbr::decalSpriteAt : null)));
-            return atlas.pbr.hasSss() ? splitSubsurfaceLayers(split, atlas.pbr::hasAuthoredSssAt) : split;
+            return partition.apply(surfaces);
         }
+
+        @Override public UnaryOperator<List<TerrainSurface>> workerSplit() { return partition; }
 
         @Override public TerrainSectionMeshes<DepthGeometry, SectionData> buildSection(Minecraft game,
                 TerrainSection section, List<TerrainSurface> surfaces) {
@@ -392,7 +410,7 @@ public final class TerrainScene {
 
     private static final int[] FALLBACK_TRIANGLES = {0, 1, 2, 2, 3, 0};
 
-    private static DepthGeometry uploadTranslucentFallback(TerrainSection section, List<TerrainSurface> surfaces,
+    private DepthGeometry uploadTranslucentFallback(TerrainSection section, List<TerrainSurface> surfaces,
             boolean waterFallback, boolean glassFallback) {
         int quads = 0;
         for (int i = 0, n = surfaces.size(); i < n; i++) {
@@ -433,7 +451,25 @@ public final class TerrainScene {
         }
     }
 
-    private List<TerrainSurface> splitCeleritasAtlasLayers(List<TerrainSurface> sources) {
+    private boolean canTileStaticFaces() {
+        if (atlas.stone != null || !RemixClient.booleanProperty("rtxremix.gtnh.mergeStaticTerrain", true)) return false;
+        try {
+            String enabled = api.getConfigVariableResolved("rtx.materials.enableUvBoundsLooping");
+            return "1".equals(enabled) || Boolean.parseBoolean(enabled);
+        } catch (RuntimeException | LinkageError unsupported) {
+            return false;
+        }
+    }
+
+    private static List<TerrainSurface> partitionSurfaces(List<TerrainSurface> sources,
+            AtlasMaterials.PartitionIndex index, TerrainDecals.Bounds base, TerrainDecals.Bounds overlay) {
+        var layers = TerrainDecals.splitCaptured(sources, base, overlay, index.decals() == null ? null : index::decalAt);
+        var split = mergeMachineSurfaces(splitCeleritasAtlasLayers(layers, index));
+        return index.sss() == null ? split : splitSubsurfaceLayers(split, index::hasSssAt);
+    }
+
+    private static List<TerrainSurface> splitCeleritasAtlasLayers(List<TerrainSurface> sources,
+            AtlasMaterials.PartitionIndex index) {
         var surfaces = new ArrayList<TerrainSurface>(sources.size());
         for (var source : sources) {
             boolean cutout = source.layer() == Layer.CUTOUT;
@@ -452,8 +488,8 @@ public final class TerrainScene {
                 int opposite = first + 2 * format.stride;
                 float u = (format.readUv(input, first, 0) + format.readUv(input, opposite, 0)) * 0.5f;
                 float v = (format.readUv(input, first, 1) + format.readUv(input, opposite, 1)) * 0.5f;
-                Layer layer = cutout ? atlas.pbr.foliageAt(u, v) : null;
-                var lampSprite = atlas.pbr.lampSpriteAt(u, v);
+                Layer layer = cutout ? index.foliageAt(u, v) : null;
+                var lampSprite = index.lampSpriteAt(u, v);
                 // Celeritas can bake the coil foreground into the solid pass. Its transparent pixels need alpha testing.
                 int group = lampSprite != null && lampSprite.heatingCoil() ? 3
                         : layer == Layer.TALL_GRASS ? 1 : layer == Layer.LEAVES ? 2 : 0;
@@ -693,8 +729,8 @@ public final class TerrainScene {
                         group != DrawGroup.CLEAR_CUTOUT && source.subsurface()));
     }
 
-    private static DepthGeometry createDepthGeometry(TerrainSection section, FloatBuffer positions) {
-        return createDepthGeometry(section.x(), section.y(), section.z(), positions);
+    private DepthGeometry createDepthGeometry(TerrainSection section, FloatBuffer positions) {
+        return depthBuffers.add(section, positions);
     }
 
     public static DepthGeometry createDepthGeometry(int x, int y, int z, FloatBuffer positions) {
@@ -762,6 +798,8 @@ public final class TerrainScene {
                 + rejectedSections + " skipped buffers, " + lights.activeCount() + " block lights, "
                 + lights.indicatorCount() + " machine lamps, " + entityLights.activeCount() + " dynamic lights, "
                 + (atlas == null ? 0 : atlas.animations.updatedRegions()) + " animated atlas updates, "
+                + (atlas != null && atlas.pbr.staticTiles() != null
+                        ? atlas.pbr.staticTiles().savedQuads() + " static quads merged, " : "")
                 + distantLeaves.size() + " solid leaf sections";
     }
 
@@ -776,10 +814,12 @@ public final class TerrainScene {
     }
 
     public static void freeDepthGeometry(DepthGeometry geometry) {
-        glDeleteBuffers(geometry.buffer());
+        if (geometry.storage() != null) geometry.storage().release(geometry.first(), geometry.vertices());
+        else glDeleteBuffers(geometry.buffer());
     }
 
     public void releaseAtlas() {
+        partition = null;
         optics = null;
         if (atlas != null) {
             atlas.close();
@@ -936,7 +976,20 @@ public final class TerrainScene {
 
     private enum DrawGroup { OPAQUE, DECAL, LEAVES, WATER, GLASS, CLEAR_CUTOUT, CLEAR_VOLUME, FALLBACK }
 
-    public record DepthGeometry(int buffer, int vertices, int x, int y, int z) {}
+    public interface DepthStorage {
+        void release(int first, int vertices);
+    }
+
+    public record DepthGeometry(int buffer, int vertices, int x, int y, int z, int first, DepthStorage storage,
+            DepthBounds bounds) {
+        public DepthGeometry(int buffer, int vertices, int x, int y, int z, int first, DepthStorage storage) {
+            this(buffer, vertices, x, y, z, first, storage, null);
+        }
+
+        public DepthGeometry(int buffer, int vertices, int x, int y, int z) {
+            this(buffer, vertices, x, y, z, 0, null);
+        }
+    }
 
     public record RawSurface(TerrainVertexFormat format, Layer layer, ByteBuffer vertices, boolean synthesized,
                              boolean owned) {

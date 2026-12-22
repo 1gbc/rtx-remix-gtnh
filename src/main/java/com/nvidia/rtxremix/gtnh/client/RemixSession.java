@@ -125,6 +125,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private final NativePresentTiming presentTiming;
     private FramePathStats pathStats = Boolean.getBoolean("rtxremix.gtnh.frameStats") ? new FramePathStats() : null;
     private final QuadIndexBuffer quadIndices = new QuadIndexBuffer(MemoryUtil::memAlloc, MemoryUtil::memFree);
+    private final TerrainUploadArena uploadArena = new TerrainUploadArena(4 << 20, MemoryUtil::memAlloc, MemoryUtil::memFree);
     private final RendererFrameCoordinator<CompositeDepthFrame.Target> worldFrame;
     private int sunStep = Integer.MIN_VALUE;
     private int rainStep = Integer.MIN_VALUE;
@@ -447,8 +448,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         skyDome = scene.skyDome();
         var meshes = new MeshUploader(quadIndices, MemoryUtil::memAlloc, MemoryUtil::memFree);
         chests = new ChestScene(meshes, scene);
-        terrain = new TerrainScene(api, meshes, scene, gameDirectory, RemixClient.wantsPhysicalGlass(),
-                RemixClient.wantsModFluids());
+        var terrainUploader = new MeshUploader(quadIndices, uploadArena::reserve, uploadArena::release);
+        terrain = new TerrainScene(api, terrainUploader, scene, gameDirectory, RemixClient.wantsPhysicalGlass(),
+                RemixClient.wantsModFluids(), section ->
+                        sectionColorCoverage.waiting(section.x(), section.y(), section.z()));
         distantScene = new DistantScene(scene, meshes, terrain);
         godforge = GODFORGE_RTX ? new GodforgeScene(meshes, scene, terrain::createBlockAtlasEntityMaterial) : null;
         worldEntities = CAPTURE_WORLD_ENTITIES
@@ -461,11 +464,21 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         profileDriver = new UpstreamProfileDriver(api, gameDirectory);
     }
 
+    // Do not compete with visible uploads on a turn or a section reload.
+    private int quietTerrainFrames;
+
+    boolean hasTerrainHeadroom() {
+        return quietTerrainFrames >= 3 && composite.matchedTerrain();
+    }
+
     void beginWorldFrame() {
         worldFrame.beginWorld();
         distantScene.begin();
         terrain.beginFrame();
-        if (pathStats != null) pathStats.begin(terrain.captureStatus());
+        var pressure = terrain.captureStatus();
+        if (pathStats != null) pathStats.begin(pressure);
+        quietTerrainFrames = pressure.pending() == 0 && pressure.deferred() == 0 && pressure.preparing() == 0
+                ? Math.min(3, quietTerrainFrames + 1) : 0;
         weather.reset();
         composite.discardTerrainPreview();
         composite.setNativeRtxSky(false);
@@ -638,7 +651,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 return covered.test(this::assessAngelicaSection);
             });
             if (directOutputExperiment && !directOutputFailed && primaryTerrainCovered) directTerrainCoverage = covered;
-            if ((!primaryTerrainCovered || keepBlockEntityBackground) && angelicaDepthOnlyTarget != null) {
+            if ((!primaryTerrainCovered || keepBlockEntityBackground || sectionColorCoverage.needsPreview())
+                    && angelicaDepthOnlyTarget != null) {
                 angelicaTerrainCoverage = collectCoverage;
             }
             return;
@@ -660,7 +674,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     void tryAngelicaPass0(Minecraft game, BooleanSupplier emptyTranslucency, BooleanSupplier blockEntityDraws,
             Consumer<Predicate<TileEntity>> blockEntities) {
-        if (!ANGELICA_PASS0_HANDOFF || !directOutputExperiment || pass0Attempted || !Float.isFinite(primaryTerrainTicks)) return;
+        if (!ANGELICA_PASS0_HANDOFF || !directOutputExperiment || pass0Attempted
+                || !Float.isFinite(primaryTerrainTicks) || sectionColorCoverage.needsPreview()) return;
         // The solid and cutout callbacks share one opportunity to run before host terrain rasterization.
         // Early draws bypass the coverage query that enables the visible sky.
         pass0Attempted = true;
@@ -747,7 +762,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         }
         // Vanilla DH fades host color at sortAndRender TAIL. When separateDistantLayers() cancels
         // that fade, covered near terrain can use depth-only rendering to skip host fragment shading.
-        if (distantTerrain && !separateDistantLayers() && !cameraUnderwater) {
+        // Retain the host color for the final two blend frames, including the first fully ready frame.
+        if ((distantTerrain && !separateDistantLayers() && !cameraUnderwater)
+                || (angelicaTerrainCoverage != null && sectionColorCoverage.needsPreview())) {
             retainedTerrainColorForDirectOutput = true;
             draw.run();
             return;
@@ -914,6 +931,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         boolean terrainPreview = composite.terrainPreviewDepth(target) != 0;
         boolean partialAngelica = terrainPreview && angelicaTerrainCoverage != null;
         if (partialAngelica) collectSectionColorCoverage();
+        else sectionColorCoverage.clear();
         boolean clearGlass = canUseGlass && submittingLateScene && terrainPreview && !deferredTranslucencyFailed
                 && (partialAngelica || (primaryTerrainCovered
                         && (RemixClient.angelicaLoaded() || coveredHostTranslucency || unresolvedTranslucency.isEmpty())));
@@ -939,12 +957,13 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 deferredGlass, clearGlass,
                 enabled(Option.SOLID_LEAVES) && !RemixClient.angelicaLoaded() && !leafMaskFailed, angelicaTerrainRange,
                 partialAngelica && !primaryTerrainCovered
-                        ? section -> sectionColorCoverage.ready(section.x(), section.y(), section.z()) : null);
+                        ? section -> sectionColorCoverage.keepResidentGlass(section.x(), section.y(), section.z()) : null);
         return drawn == 0 && distantDrawn ? 1 : drawn;
     }
 
     private void collectSectionColorCoverage() {
-        sectionColorCoverage.reset(camera.eyeX(), camera.eyeZ());
+        var queue = terrain.captureStatus();
+        sectionColorCoverage.reset(camera.eyeX(), camera.eyeZ(), queue.pending() != 0 || queue.deferred() != 0);
         int[] counts = new int[2]; // [0]=ready, [1]=pending
         StringBuilder samples = null;
         long now = System.nanoTime();
@@ -973,7 +992,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             return ready;
         });
         partialTerrainVisible = recognized && counts[0] > 0;
-        if (!recognized) sectionColorCoverage.reset(camera.eyeX(), camera.eyeZ());
+        if (!recognized) sectionColorCoverage.clear();
         if (logSample) {
             lastPartialCoverageLogNanos = now;
             if (!DIAGNOSTICS) {
@@ -1064,6 +1083,33 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         submitSky(frame.minecraft(), frame.partialTicks());
         prepareAerialPerspective(frame.minecraft(), frame.partialTicks());
         updateMachineBloom(frame.minecraft());
+
+        // These masks use only host geometry and the camera already published for this frame.
+        // Record them before the GL wait on Vulkan. Only the final composite needs the RTX images.
+        if (submittingLateScene && !submittingPass0) {
+            preparedShapeDepth = prepareShapeDepth(target, PRIMARY_SCENE && RemixClient.angelicaLoaded());
+            preparedDeferred = prepareDeferredTranslucentComposite(target, composite.terrainPreviewDepth(target));
+            preparedMaskTarget = target;
+        }
+    }
+
+    private CompositeDepthFrame.Target preparedMaskTarget;
+    private int preparedShapeDepth;
+    private TerrainComposite.DeferredTranslucency preparedDeferred;
+
+    private int prepareShapeDepth(CompositeDepthFrame.Target target, boolean requireTerrainCoverage) {
+        var machines = requireTerrainCoverage ? List.<TerrainScene.DepthGeometry>of() : terrain.visibleMachines();
+        submittedShapes.clear();
+        chests.collectSubmittedDepth(submittedShapes, camera);
+        if (godforge != null) godforge.collectSubmittedDepth(submittedShapes, camera);
+        if (worldEntities != null) worldEntities.collectSubmittedDepth(submittedShapes, camera);
+        int shapeDepth = 0;
+        if (!machines.isEmpty() || !submittedShapes.isEmpty()) {
+            if (machineMask == null) machineMask = new GeometryDepthMask();
+            shapeDepth = machineMask.renderShapes(target.width(), target.height(), camera, machines,
+                    !RemixClient.angelicaLoaded(), submittedShapes);
+        }
+        return shapeDepth;
     }
 
     @Override
@@ -1103,17 +1149,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         }
         if (DIAGNOSTICS && compositedFrames == 30) logFrame(images);
         boolean requireTerrainCoverage = PRIMARY_SCENE && RemixClient.angelicaLoaded();
-        var machines = requireTerrainCoverage ? List.<TerrainScene.DepthGeometry>of() : terrain.visibleMachines();
-        submittedShapes.clear();
-        chests.collectSubmittedDepth(submittedShapes, camera);
-        if (godforge != null) godforge.collectSubmittedDepth(submittedShapes, camera);
-        if (worldEntities != null) worldEntities.collectSubmittedDepth(submittedShapes, camera);
-        int shapeDepth = 0;
-        if (!machines.isEmpty() || !submittedShapes.isEmpty()) {
-            if (machineMask == null) machineMask = new GeometryDepthMask();
-            shapeDepth = machineMask.renderShapes(target.width(), target.height(), camera, machines,
-                    !RemixClient.angelicaLoaded(), submittedShapes);
-        }
+        int shapeDepth = preparedMaskTarget == target ? preparedShapeDepth : prepareShapeDepth(target, requireTerrainCoverage);
         int leafDepth = 0;
         if (!composite.hasHandBackground() && !terrain.distantLeaves().isEmpty() && !leafMaskFailed) {
             try {
@@ -1130,7 +1166,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             composite.setSectionColorCoverage(sectionColorCoverage, params, camera.originX(), camera.originZ());
         }
         var handoff = tessellatorColor != null && tessellatorColor.attempted() ? tessellatorColor : null;
-        var deferred = preserveLaterRaster ? prepareDeferredTranslucentComposite(target, previewDepth) : null;
+        var deferred = !preserveLaterRaster ? null : preparedMaskTarget == target
+                ? preparedDeferred : prepareDeferredTranslucentComposite(target, previewDepth);
         boolean seedNativeDepth = SEED_REMIX_DEPTH && requireTerrainCoverage && preserveLaterRaster
                 && !EXPERIMENTAL_SKIP_ANGELICA_OPAQUE_DRAW
                 && images.depthWidth == target.width() && images.depthHeight == target.height();
@@ -1625,6 +1662,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             }
         } finally {
             submittingLateScene = false;
+            preparedMaskTarget = null;
+            preparedDeferred = null;
             composite.discardLateRasterCheckpoint();
             clearDeferredTranslucency();
             chestCaptureReady = false;
@@ -2774,6 +2813,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 + (machineMask == null ? "" : ", " + machineMask.reusedShapeMasks() + " entity/chest depth mask reuses, "
                         + machineMask.savedShapeDraws() + " batched depth draws avoided")
                 + (specialMask == null ? "" : ", " + specialMask.reusedTranslucentMasks() + " translucent terrain mask reuses")
+                + (pathStats == null ? "" : ", " + ((specialMask == null ? 0 : specialMask.savedSectionDraws())
+                        + (fallbackTranslucencyMask == null ? 0 : fallbackTranslucencyMask.savedSectionDraws()))
+                        + " section draws batched")
                 + (tessellatorColor == null ? "" : ", " + tessellatorHandoffs + " Tessellator color handoffs, "
                         + tessellatorReplays + " raster replays")
                 + (compositedFrames == 0 ? "" : ", RTX color " + outputWidth + "x" + outputHeight
@@ -2797,7 +2839,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     @Override
     public void closeHostResources() {
-        SceneCleanup.runAll(quadIndices::close, this::restoreMachineBloom,
+        SceneCleanup.runAll(quadIndices::close, uploadArena::close, this::restoreMachineBloom,
                 () -> { if (tessellatorColor != null) tessellatorColor.close(); },
                 () -> { if (specialMask != null) specialMask.close(); },
                 () -> { if (fallbackTranslucencyMask != null) fallbackTranslucencyMask.close(); },

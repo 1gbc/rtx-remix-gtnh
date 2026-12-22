@@ -82,3 +82,9 @@ Forge 1.7.10 的宿主仍画未覆盖几何、部分透明材质和 HUD。只有
 每组 420 或 540 帧。两进程在同一台机器依次启动，缩放时经过的中间窗口尺寸、GPU 背景负载、焦点及区段数存在差异。完整候选的高分辨率回退有明确记录，尚不能归因到某一处代码。初次读数小幅改善不足以判定整体提速。
 
 未做长时压力、反复换维、每种 GT/AE2 机器、完整 GL 游戏后端、帧生成和 RTX 5070 验收。本机正常配置中的光追混合显示与离屏测试分开记录。原截图中的闪点和白边未在同一相机运动下复现。此为独立本地交付，未做 Gemini 交叉审查、合入主线或发布。
+
+## 2.9.3 视距 16 的区段流送补充
+
+- **Upstream Reference / Reference Files** 沿用上表与原生桥。基于本地 `be81de60ad345d814f0512b0bfa40781eb83ae76`。另核对配对版 NVIDIA renderer-core 的 terrain/capture/DirectQuadWriter.writeFluidQuad、HardcodedVertex.packHalf2x16 及 Angelica 2.2.53 的 RenderSectionManager.updateChunks、submitRebuildTasks、RenderRegionManager.delete。
+- **Porting Strategy / Required Differences** B、C、E。Angelica 异步交付逐区段网格，原光追色与宿主预览之间有可见的交接边界。保留现有纹理边界格式，限定无动画、全不透明、等色等朝向的静态整面拼接。着色器按世界位置记录交接，在宿主有颜色时混合，独立处理天空轮廓的异常亮点。合并深度绘制并在等待 Vulkan 之前提交宿主遮罩。只有已核对版本默认在视距至少 12、队列清空后预备附近不可见网格。保留原显式开关。
+- **Tests** 365 项 JVM 测试、GL 归属探针、reobfJar 通过。首个隔离构建暴露 LWJGL3ify 会单独转换内部类，已给 Page 补上标记。安装包 SHA-256 为 `F69D3DBEAC779470E424E4E96F820C0052E59EBFAE55A9A871A0C59066D50706`。RTX 4070 Ti、2560×1440、视距 16、DLSS 自动、RR 开、FG 关，保存副本同机位静止 160 帧 62.28 FPS，首次扫视 210 帧 44.67 FPS，移动 180 帧 54.86 FPS。扫视最长 263.8 ms，未达 100 FPS。短测不覆盖连续远景闪烁。保留 Et Futurum 薄玻璃与 Angelica 的反射接口告警。独立本地构建，未交叉审查或合入主线。

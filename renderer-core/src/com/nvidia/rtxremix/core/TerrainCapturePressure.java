@@ -8,17 +8,32 @@ import java.util.function.Consumer;
 
 /** Limits captured vertex data while preserving a rebuild request for each deferred section. */
 final class TerrainCapturePressure {
-    private static final int MAX_SNAPSHOTS = 768;
-    private static final long MAX_BYTES = 96L * 1024 * 1024;
-    private static final int RECAPTURES_PER_FRAME = 4;
-
+    private final int maxSnapshots;
+    private final long maxBytes;
+    private final int retries;
+    private final int resumeCount;
+    private final long resumeBytes;
     private final Map<Long, Deferred> deferred = new LinkedHashMap<>();
-    private int recapturesRemaining = RECAPTURES_PER_FRAME;
+    private int recapturesRemaining;
 
-    void beginFrame() { recapturesRemaining = RECAPTURES_PER_FRAME; }
+    TerrainCapturePressure() { this(false); }
+
+    TerrainCapturePressure(boolean streaming) {
+        // Most 16-chunk initial captures fit once on a large heap. Dropping a snapshot forces
+        // a complete rebuild in the host renderer, including the adjacent material lookups.
+        maxBytes = streaming ? Math.max(96L << 20, Math.min(448L << 20, Runtime.getRuntime().maxMemory() / 18))
+                : 96L << 20;
+        maxSnapshots = streaming ? (int) Math.min(6144, maxBytes >> 16) : 768;
+        retries = streaming ? 8 : 4;
+        resumeCount = streaming ? maxSnapshots * 7 / 8 : maxSnapshots / 2;
+        resumeBytes = streaming ? maxBytes * 7 / 8 : maxBytes / 2;
+        beginFrame();
+    }
+
+    void beginFrame() { recapturesRemaining = retries; }
 
     boolean fits(int count, long bytes) {
-        return count == 1 || (count <= MAX_SNAPSHOTS && bytes <= MAX_BYTES);
+        return count == 1 || (count <= maxSnapshots && bytes <= maxBytes);
     }
 
     boolean hasNewerBuild(TerrainSection section, int buildTime) {
@@ -35,7 +50,7 @@ final class TerrainCapturePressure {
     void drain(int queued, long queuedBytes, boolean uploadAllowed, Consumer<TerrainSection> rebuild) {
         if (deferred.isEmpty()) return;
         boolean retry = recapturesRemaining > 0 && uploadAllowed
-                && queued <= MAX_SNAPSHOTS / 2 && queuedBytes <= MAX_BYTES / 2;
+                && queued <= resumeCount && queuedBytes <= resumeBytes;
         List<Deferred> requests = retry ? new ArrayList<>(recapturesRemaining) : null;
         for (var it = deferred.values().iterator(); it.hasNext();) {
             var request = it.next();

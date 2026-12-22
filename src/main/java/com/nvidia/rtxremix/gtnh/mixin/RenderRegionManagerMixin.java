@@ -19,6 +19,7 @@ import org.embeddedt.embeddium.impl.render.chunk.compile.sorting.QuadPrimitiveTy
 import org.embeddedt.embeddium.impl.render.chunk.vertex.format.ChunkMeshFormats;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -26,16 +27,27 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import java.nio.ByteBuffer;
 import java.util.Collection;
 import java.util.ArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @Pseudo
 @Mixin(targets = "org.embeddedt.embeddium.impl.render.chunk.region.RenderRegionManager", remap = false)
 public abstract class RenderRegionManagerMixin {
+    // Angelica 2.2.53 clears the region's section array on renderer replacement without
+    // disposing every RenderSection. Keep the lifetime marker, not the old manager, alive.
+    @Unique private final AtomicBoolean remixGtnh$released = new AtomicBoolean();
+
+    @Inject(method = "delete", at = @At("HEAD"), require = 0)
+    private void remixGtnh$releaseRegionMeshes(CommandList commandList, CallbackInfo ci) {
+        remixGtnh$released.set(true);
+    }
+
     @Inject(method = "uploadMeshes", at = @At("HEAD"), require = 0)
     private void remixGtnh$captureMeshes(CommandList commandList,
             Collection<ChunkJobResult.Success<? extends ChunkTaskOutput>> results,
             Runnable graphUpdateTrigger, CallbackInfo ci) {
         RemixClient.markTerrainHook();
         if (!RemixClient.wantsTerrainCapture()) return;
+        var released = remixGtnh$released;
         boolean captureAe2 = Ae2ModelCapture.enabled();
         boolean translucentProvenance = CeleritasTranslucentProvenance.enabled();
         for (var result : results) {
@@ -89,7 +101,7 @@ public abstract class RenderRegionManagerMixin {
                 }
                 var section = build.render;
                 RemixClient.capture(new TerrainSection(section.getOriginX(), section.getOriginY(),
-                        section.getOriginZ(), section, section::isDisposed, opaqueComplete), build.buildTime, buffers,
+                        section.getOriginZ(), section, () -> released.get() || section.isDisposed(), opaqueComplete), build.buildTime, buffers,
                         translucent);
             }
         }

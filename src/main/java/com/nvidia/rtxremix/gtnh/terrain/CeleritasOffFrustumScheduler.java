@@ -97,11 +97,12 @@ public final class CeleritasOffFrustumScheduler<S> {
     }
 
     public static <S> CeleritasOffFrustumScheduler<S> createDefault() {
-        int radiusXZ = clamp(Integer.getInteger(RADIUS_PROPERTY, DEFAULT_RADIUS_XZ), MIN_RADIUS, MAX_RADIUS);
-        int radiusY = Math.min(radiusXZ, DEFAULT_RADIUS_Y);
-        int maxScan = clamp(Integer.getInteger(MAX_SCAN_PROPERTY, DEFAULT_MAX_SCAN_PER_FRAME),
+        boolean automatic = System.getProperty(ENABLED_PROPERTY) == null;
+        int radiusXZ = clamp(Integer.getInteger(RADIUS_PROPERTY, automatic ? 3 : DEFAULT_RADIUS_XZ), MIN_RADIUS, MAX_RADIUS);
+        int radiusY = Math.min(radiusXZ, automatic ? 2 : DEFAULT_RADIUS_Y);
+        int maxScan = clamp(Integer.getInteger(MAX_SCAN_PROPERTY, automatic ? 48 : DEFAULT_MAX_SCAN_PER_FRAME),
                 MIN_MAX_SCAN_PER_FRAME, MAX_MAX_SCAN_PER_FRAME);
-        int maxQueue = clamp(Integer.getInteger(MAX_QUEUE_PROPERTY, DEFAULT_MAX_QUEUE_PER_FRAME),
+        int maxQueue = clamp(Integer.getInteger(MAX_QUEUE_PROPERTY, automatic ? 3 : DEFAULT_MAX_QUEUE_PER_FRAME),
                 MIN_MAX_QUEUE_PER_FRAME, MAX_MAX_QUEUE_PER_FRAME);
         return new CeleritasOffFrustumScheduler<>(radiusXZ, radiusY, maxScan, maxQueue);
     }
