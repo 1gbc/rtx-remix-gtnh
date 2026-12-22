@@ -50,38 +50,28 @@ public final class GlInterop {
         clientDoneSemaphoreHandle = interopInfo.clientDoneSemaphore_Handle;
         vkDoneSemaphore = importVulkanSemaphore(
                 dxvkDoneSemaphoreHandle, "dxvkDoneSemaphore_Handle");
-        try {
-            clientDoneSemaphore = importVulkanSemaphore(
-                    clientDoneSemaphoreHandle, "clientDoneSemaphore_Handle");
-        } catch (RuntimeException | LinkageError failure) {
-            glDeleteSemaphoresEXT(vkDoneSemaphore);
-            throw failure;
-        }
+        clientDoneSemaphore = importVulkanSemaphore(
+                clientDoneSemaphoreHandle, "clientDoneSemaphore_Handle");
     }
 
     private int importVulkanSemaphore(long win32Handle, String debugName) {
         int semaphore = RemixBridge.openglCreateSemaphoresNV();
-        try {
-            checkGlError("glCreateSemaphoresNV " + debugName);
-            if (semaphore == 0) {
-                throw new IllegalStateException("Failed to create GL semaphore for " + debugName);
-            }
-            int result = RemixBridge.openglSemaphoreParameterivNV(
-                    semaphore,
-                    RemixBridge.GL_SEMAPHORE_TYPE_NV,
-                    RemixBridge.GL_SEMAPHORE_TYPE_TIMELINE_NV);
-            checkGlError("glSemaphoreParameterivNV " + debugName);
-            if (result != 0) {
-                throw new IllegalStateException("Failed to configure timeline semaphore " + debugName);
-            }
-            glImportSemaphoreWin32HandleEXT(
-                    semaphore, GL_HANDLE_TYPE_OPAQUE_WIN32_EXT, win32Handle);
-            checkGlError("glImportSemaphoreWin32HandleEXT " + debugName);
-            return semaphore;
-        } catch (RuntimeException | LinkageError failure) {
-            if (semaphore != 0) glDeleteSemaphoresEXT(semaphore);
-            throw failure;
+        checkGlError("glCreateSemaphoresNV " + debugName);
+        if (semaphore == 0) {
+            throw new IllegalStateException("Failed to create GL semaphore for " + debugName);
         }
+        int result = RemixBridge.openglSemaphoreParameterivNV(
+                semaphore,
+                RemixBridge.GL_SEMAPHORE_TYPE_NV,
+                RemixBridge.GL_SEMAPHORE_TYPE_TIMELINE_NV);
+        checkGlError("glSemaphoreParameterivNV " + debugName);
+        if (result != 0) {
+            throw new IllegalStateException("Failed to configure timeline semaphore " + debugName);
+        }
+        glImportSemaphoreWin32HandleEXT(
+                semaphore, GL_HANDLE_TYPE_OPAQUE_WIN32_EXT, win32Handle);
+        checkGlError("glImportSemaphoreWin32HandleEXT " + debugName);
+        return semaphore;
     }
 
     public boolean recreateImagesIf(InteropInfo info) {
@@ -160,69 +150,48 @@ public final class GlInterop {
         glFlush();
     }
 
-    /** Offscreen/discard path. Native presentation shares this state scope with the blit. */
+    /** Marks the shared presentation image before releasing it to Remix for the next frame. */
     public void markColorOutputUnwritten() {
         colorOutputMarked = false;
-        drainStaleGlErrors();
-        boolean scissor = glIsEnabledi(GL_SCISSOR_TEST, 0);
-        if (scissor) glDisablei(GL_SCISSOR_TEST, 0);
-        try {
-            markAlpha(colorImage.framebuffer());
-        } finally {
-            if (scissor) glEnablei(GL_SCISSOR_TEST, 0);
-        }
-    }
-
-    private void markAlpha(int target) {
+        int target = colorImage.framebuffer();
+        boolean scissor = glIsEnabled(GL_SCISSOR_TEST);
         try (var stack = MemoryStack.stackPush()) {
             var mask = stack.malloc(4);
             nglGetBooleani_v(GL_COLOR_WRITEMASK, 0, memAddress(mask));
+            drainStaleGlErrors();
             try {
+                if (scissor) glDisable(GL_SCISSOR_TEST);
                 glColorMaski(0, false, false, false, true);
                 glClearNamedFramebufferfv(target, GL_COLOR, 0, stack.floats(0f, 0f, 0f, 0f));
                 checkGlError("mark shared color as unwritten");
                 colorOutputMarked = true;
             } finally {
                 glColorMaski(0, mask.get(0) != 0, mask.get(1) != 0, mask.get(2) != 0, mask.get(3) != 0);
+                if (scissor) glEnable(GL_SCISSOR_TEST);
             }
         }
     }
 
     public boolean colorOutputMarked() { return colorOutputMarked; }
 
-    public void invalidateColorMarker() { colorOutputMarked = false; }
-
-    public boolean copyFromFramebuffer(int sourceFbo, int sourceWidth, int sourceHeight) {
-        return copyFromFramebuffer(sourceFbo, sourceWidth, sourceHeight, false);
-    }
-
     /** Returns false while the shared color image is unavailable. */
-    public boolean copyFromFramebuffer(int sourceFbo, int sourceWidth, int sourceHeight, boolean markUnwritten) {
-        colorOutputMarked = false;
-        if (!colorImage.available() || sourceWidth <= 0 || sourceHeight <= 0) return false;
+    public boolean copyFromFramebuffer(int sourceFbo, int sourceWidth, int sourceHeight) {
+        if (!colorImage.available()) return false;
         drainStaleGlErrors();
         int destinationFbo = colorImage.framebuffer();
-        boolean scissor = glIsEnabledi(GL_SCISSOR_TEST, 0);
+        boolean scissor = glIsEnabled(GL_SCISSOR_TEST);
         boolean srgb = glIsEnabled(GL_FRAMEBUFFER_SRGB);
-        if (scissor) glDisablei(GL_SCISSOR_TEST, 0);
+        if (scissor) glDisable(GL_SCISSOR_TEST);
         if (srgb) glDisable(GL_FRAMEBUFFER_SRGB);
         try {
             glBlitNamedFramebuffer(sourceFbo, destinationFbo,
                     0, 0, sourceWidth, sourceHeight,
                     0, 0, colorImage.width, colorImage.height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-            checkGlError("glBlitNamedFramebuffer");
-            if (markUnwritten) {
-                try {
-                    markAlpha(destinationFbo);
-                } catch (RuntimeException | LinkageError error) {
-                    // RGB is presentable. The session will disable direct output for subsequent frames.
-                    LOGGER.warn("RTX direct output cannot mark the shared image. Using hybrid output.", error);
-                }
-            }
         } finally {
-            if (scissor) glEnablei(GL_SCISSOR_TEST, 0);
+            if (scissor) glEnable(GL_SCISSOR_TEST);
             if (srgb) glEnable(GL_FRAMEBUFFER_SRGB);
         }
+        checkGlError("glBlitNamedFramebuffer");
         return true;
     }
 

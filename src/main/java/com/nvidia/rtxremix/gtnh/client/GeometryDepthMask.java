@@ -448,31 +448,16 @@ final class GeometryDepthMask implements AutoCloseable {
 
     int renderTranslucentFallback(int frameWidth, int frameHeight, SceneCamera camera,
             List<TerrainScene.DepthGeometry> geometry, List<TerrainSection.Build> unresolved, boolean forgeExpansion) {
-        // Fallback meshes are two-sided. Never alias a back-face-culled water mask, even for the same VBOs.
-        // Pending sections add conservative bounds which can disappear independently of the meshes.
-        boolean reusable = reuseTranslucentMasks && geometry != null && !geometry.isEmpty()
-                && (unresolved == null || unresolved.isEmpty());
-        boolean cacheable = reusable && stableTranslucentView(frameWidth, frameHeight, camera);
-        if (cacheable && cachedTranslucency.matches(geometry, List.of(), List.of(), forgeExpansion, SurfaceMode.FALLBACK_DEPTH, 0f)) {
-            return reusedTranslucentMask();
-        }
         var projection = camera.rasterProjection();
         frustum.set(projection);
         boolean hasGeometry = hasVisibleSection(camera, geometry);
         boolean hasUnresolved = hasVisibleBounds(camera, unresolved);
         if (!hasGeometry && !hasUnresolved) return 0;
-        int mask = render(frameWidth, frameHeight, false, forgeExpansion, SurfaceMode.FALLBACK_DEPTH, () -> {
+        return render(frameWidth, frameHeight, false, forgeExpansion, SurfaceMode.DEPTH_ONLY, () -> {
             setTransform(projection);
             if (hasGeometry) drawSections(camera, geometry, true);
             if (hasUnresolved) drawSectionBounds(camera, unresolved);
         });
-        if (mask != 0 && reusable) {
-            cachedTranslucency.recordView(camera);
-            if (cacheable || (width == frameWidth && height == frameHeight && standardTranslucentDepthState())) {
-                cachedTranslucency.save(mask, geometry, List.of(), List.of(), forgeExpansion, SurfaceMode.FALLBACK_DEPTH, 0f);
-            }
-        }
-        return mask;
     }
 
     static boolean nearSectionBounds(SceneCamera camera, TerrainSection.Build section) {
@@ -656,7 +641,7 @@ final class GeometryDepthMask implements AutoCloseable {
         }
     }
 
-    private enum SurfaceMode { DEPTH_ONLY, FALLBACK_DEPTH, WATER_GLASS }
+    private enum SurfaceMode { DEPTH_ONLY, WATER_GLASS }
 
     int render(int frameWidth, int frameHeight, boolean chunkGeometry, Runnable drawGeometry) {
         return render(frameWidth, frameHeight, chunkGeometry, chunkGeometry, SurfaceMode.DEPTH_ONLY, drawGeometry);
@@ -676,7 +661,7 @@ final class GeometryDepthMask implements AutoCloseable {
             SurfaceMode mode, Runnable drawGeometry) {
         cachedShapes.clear();
         cachedTranslucency.clear();
-        boolean classify = mode == SurfaceMode.WATER_GLASS;
+        boolean classify = mode != SurfaceMode.DEPTH_ONLY;
         if (depth == 0 || frameWidth != width || frameHeight != height) {
             if (depth != 0) glDeleteTextures(depth);
             if (waterGlassSurfaces != 0) {

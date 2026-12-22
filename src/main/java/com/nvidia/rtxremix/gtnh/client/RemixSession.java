@@ -1953,25 +1953,20 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             if (DIAGNOSTICS) RemixClient.LOG.info("RTX Remix released the pending frame before changing the window.");
             worldFrame.discardPendingFrame();
         }
-        // A resized swapchain may reuse a handle. Require a fresh marker before early handoff.
-        interop.invalidateColorMarker();
     }
 
     void presentFrame(Minecraft game) {
         if (!nativePresent) return;
         var framebuffer = game.getFramebuffer();
         worldFrame.presentWindow(canPresent(game), () -> interop.copyFromFramebuffer(framebuffer.framebufferObject,
-                framebuffer.framebufferWidth, framebuffer.framebufferHeight,
-                directOutputExperiment && !directOutputFailed));
+                framebuffer.framebufferWidth, framebuffer.framebufferHeight));
     }
 
     private void presentNativeFrame(boolean interopAcquired, boolean showWindow) {
         if (interopAcquired) {
-            if (directOutputExperiment && !directOutputFailed && interop.getTexture() != 0) {
+            if (directOutputExperiment && !directOutputFailed) {
                 try {
-                    // Successful window transfers already marked the image inside the blit scope.
-                    if (!showWindow) interop.markColorOutputUnwritten();
-                    if (!interop.colorOutputMarked()) directOutputFailed = true;
+                    interop.markColorOutputUnwritten();
                 } catch (RuntimeException | LinkageError error) {
                     directOutputFailed = true;
                     RemixClient.LOG.warn("RTX direct output cannot mark the shared image. Using hybrid output.", error);
@@ -2779,7 +2774,6 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 + (machineMask == null ? "" : ", " + machineMask.reusedShapeMasks() + " entity/chest depth mask reuses, "
                         + machineMask.savedShapeDraws() + " batched depth draws avoided")
                 + (specialMask == null ? "" : ", " + specialMask.reusedTranslucentMasks() + " translucent terrain mask reuses")
-                + (fallbackTranslucencyMask == null ? "" : ", " + fallbackTranslucencyMask.reusedTranslucentMasks() + " fallback mask reuses")
                 + (tessellatorColor == null ? "" : ", " + tessellatorHandoffs + " Tessellator color handoffs, "
                         + tessellatorReplays + " raster replays")
                 + (compositedFrames == 0 ? "" : ", RTX color " + outputWidth + "x" + outputHeight
