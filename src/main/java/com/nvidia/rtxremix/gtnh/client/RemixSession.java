@@ -1196,7 +1196,14 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                             System.getProperty("rtxremix.gtnh.rayQueryRayGen"),
                             api.getConfigVariableResolved("rtx.raytraceModePreset"),
                             api.getConfigVariableResolved(option))) return;
-            api.setConfigVariable(option, "1");
+            // Auto otherwise restores the vendor default (CS) at the next preset update.
+            api.setConfigVariable("rtx.raytraceModePreset", "0");
+            try {
+                api.setConfigVariable(option, "1");
+            } catch (RuntimeException | LinkageError ex) {
+                api.setConfigVariable("rtx.raytraceModePreset", "1");
+                throw ex;
+            }
             RemixClient.LOG.info("Requested RTX G-buffer Ray Query (RGS).");
         } catch (RuntimeException | LinkageError ex) {
             RemixClient.LOG.warn("Keeping the Runtime's G-buffer execution mode.", ex);
