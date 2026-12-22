@@ -219,6 +219,19 @@ final class AtlasAnimations {
                         // The atlas was created from RGBA bytes. Vanilla submits packed ARGB pixels.
                         patch.pixelData.putInt(Integer.reverseBytes(Integer.rotateLeft(argb, 8)));
                     }
+                } else if (region.width() == dstWidth * 2 && region.height() == dstHeight * 2) {
+                    // Match the base atlas on the 2:1 fallback. Picking just the top-left sample
+                    // makes thin animated machinery and transparent edges blink after the first tick.
+                    int stride = region.width();
+                    int[] src = region.argb();
+                    for (int y = 0; y < dstHeight; y++) {
+                        int row = y * 2 * stride;
+                        for (int x = 0; x < dstWidth; x++) {
+                            int i = row + 2 * x;
+                            int argb = averageQuad(src[i], src[i + 1], src[i + stride], src[i + stride + 1]);
+                            patch.pixelData.putInt(Integer.reverseBytes(Integer.rotateLeft(argb, 8)));
+                        }
+                    }
                 } else {
                     for (int y = 0; y < dstHeight; y++) {
                         int srcRow = y * region.height() / dstHeight * region.width();
@@ -264,6 +277,14 @@ final class AtlasAnimations {
             pending.clear();
             pendingBytes = 0;
         }
+    }
+
+    private static int averageQuad(int a, int b, int c, int d) {
+        // Each pair has one byte of headroom per channel for the four-way sum.
+        int mask = 0x00ff00ff;
+        int rb = (a & mask) + (b & mask) + (c & mask) + (d & mask) + 0x00020002;
+        int ag = ((a >>> 8) & mask) + ((b >>> 8) & mask) + ((c >>> 8) & mask) + ((d >>> 8) & mask) + 0x00020002;
+        return ((rb >>> 2) & mask) | (((ag >>> 2) & mask) << 8);
     }
 
     private static TexturePatch indicatorPatch(Region region, AtlasMaterials.IndicatorTile tile, ByteBuffer pixels) {

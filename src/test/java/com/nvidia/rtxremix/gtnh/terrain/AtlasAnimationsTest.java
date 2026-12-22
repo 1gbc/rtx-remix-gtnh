@@ -11,6 +11,20 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class AtlasAnimationsTest {
     @Test
+    void halfSizeFrameUsesTheInitialAtlasFilterIncludingTransparentTexels() {
+        var patches = new ArrayList<Integer>();
+        var anim = new AtlasAnimations(info -> patches.add(info.entries[0].patches[0]
+                .pixelData.duplicate().order(java.nio.ByteOrder.BIG_ENDIAN).getInt()), ByteBuffer::allocate, b -> {});
+        anim.bind(1, 42L, 64, 64, 32, 32, TextureFormat.RGBA8_UNORM, null);
+        anim.usage.use(cells -> cells.set(0));
+        anim.recordChecked(new int[] {0xffff0000, 0x8000ff00, 0x000000ff, 0xff000000}, 2, 2, 0, 0);
+        anim.flush();
+        // RGBA, rounding exactly like TerrainAtlas.downsample2x.
+        assertEquals(java.util.List.of(0x404040a0), patches);
+        anim.invalidate();
+    }
+
+    @Test
     void skipsDuplicateFramesAndReusesScratchBuffersAcrossFlushes() {
         var batches = new ArrayList<byte[]>();
         int[] allocations = {0};

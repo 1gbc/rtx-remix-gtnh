@@ -213,7 +213,14 @@ final class AtlasMaterials implements AutoCloseable {
             }
             if (pixels.roughness != null) {
                 roughness = upload(pixels.roughness, width, height, nextHash.getAsLong(), TextureFormat.R8_UNORM, TexturePurpose.DATA);
-                metallic = upload(pixels.metallic, width, height, nextHash.getAsLong(), TextureFormat.R8_UNORM, TexturePurpose.DATA);
+                // Preserve the hash sequence of subsequent materials even for a constant dielectric atlas.
+                long metalHash = nextHash.getAsLong();
+                if (pixels.metallic != null) {
+                    metallic = upload(pixels.metallic, width, height, metalHash, TextureFormat.R8_UNORM, TexturePurpose.DATA);
+                } else {
+                    LogManager.getLogger("RTXRemixGTNH").info(
+                            "RTX Remix constant metallic=0, omitted {} bytes of R8 atlas data.", (long) width * height);
+                }
             }
             if (pixels.sssThickness != null) {
                 sssThickness = upload(pixels.sssThickness, width, height, nextHash.getAsLong(),
@@ -1287,7 +1294,6 @@ final class AtlasMaterials implements AutoCloseable {
             }
             if (writeRoughness && roughness == null) {
                 roughness = MemoryUtil.memAlloc(width * height);
-                metallic = MemoryUtil.memCalloc(width * height);
                 MemoryUtil.memSet(roughness, 230);
             }
             if (writeSss && sssThickness == null) {
@@ -1341,7 +1347,11 @@ final class AtlasMaterials implements AutoCloseable {
                         if (s != null && writeAuthoredSpecular) {
                             int argb = sampleSidecar(s, x - left, y - top, right - left, bottom - top, frameCount);
                             roughness.put(offset, SurfaceRelief.authoredRoughness(argb));
-                            metallic.put(offset, authoredMetallic(argb));
+                            // Unmapped pixels and procedural relief are dielectric. TerrainAtlas already
+                            // uses a constant zero when this channel has no texture.
+                            byte metal = authoredMetallic(argb);
+                            if (metal != 0 && metallic == null) metallic = MemoryUtil.memCalloc(width * height);
+                            if (metallic != null) metallic.put(offset, metal);
                             if (writeSss) {
                                 byte val = SurfaceRelief.authoredSss(argb);
                                 int sssIdx = offset * 4;

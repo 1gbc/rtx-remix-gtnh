@@ -591,11 +591,12 @@ final class TerrainComposite implements AutoCloseable {
                 return false;
             }
             bool adjacentHostSky(ivec2 pixel, ivec2 size) {
-                const ivec2 offsets[4] = ivec2[4](ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1));
-                for (int i = 0; i < 4; i++) {
-                    if (texelFetch(terrainPreviewDepth, clamp(pixel + offsets[i], ivec2(0), size - 1), 0).r >= 1.0) return true;
-                }
-                return false;
+                // CLAMP_TO_EDGE. Gather x/z are (i0,j1) and (i1,j0), exactly the four axial
+                // neighbors across these two footprints. Diagonals must not trigger recovery.
+                vec2 corner = vec2(pixel) / vec2(size);
+                vec2 leftDown = textureGather(terrainPreviewDepth, corner).xz;
+                vec2 upRight = textureGatherOffset(terrainPreviewDepth, corner, ivec2(1, 1)).xz;
+                return any(greaterThanEqual(max(leftDown, upRight), vec2(1.0)));
             }
             // The two-sided gradient vanishes at open sky. Verify a one-sided plane before
             // borrowing an interior sample, including when the coarse depth hit is jittered.
@@ -1153,7 +1154,8 @@ final class TerrainComposite implements AutoCloseable {
                 gl_FragDepth = rasterDepth;
                 bool seedDepth = seedRemixDepth && all(equal(textureSize(remixDepth, 0), textureSize(terrainDepth, 0)));
                 bool coveredTerrain = hasTerrainPreview && rasterDepth == texelFetch(terrainPreviewDepth, pixel, 0).r;
-                if (hasTerrainPreview && changedSinceTerrain(pixel, rasterDepth, texelFetch(rasterColor, pixel, 0))) discard;
+                if (coveredTerrain && any(notEqual(texelFetch(rasterColor, pixel, 0).rgb,
+                        texelFetch(terrainPreviewColor, pixel, 0).rgb))) discard;
                 bool matchesOwnedShape = false;
                 if (requireTerrainCoverage && !coveredTerrain) {
                     if (!preserveColor || !surface(rasterDepth)) discard;
@@ -1203,14 +1205,36 @@ final class TerrainComposite implements AutoCloseable {
                     color = vec4(readRemixColor(tracedUv), 1.0);
                     return;
                 }
-                vec3 edgeColor;
-                if (reconstructedTerrain && !legacyDepthCut && !matchesOwnedShape && (!hasTerrainPreview || coveredTerrain)
-                        && (!partialTerrain || fullyCoveredTerrain || !surface(rasterDepth) || sectionOwnsColor(rasterDepth,uv,false))
-                        && displayEdge(pixel,rasterDepth,traced,coveredTerrain && (fullyCoveredTerrain || partialTerrain),edgeColor)) {
-                    color = vec4(edgeColor,1.0);
-                    return;
+                bool verified = coveredTerrain && !legacyDepthCut && (fullyCoveredTerrain || partialTerrain);
+                // All optical, foreground, DH and native sky owners have already been resolved.
+                if (verified && !surface(rasterDepth) && !surface(traced)) discard;
+                bool provenSection = !partialTerrain || fullyCoveredTerrain;
+                if (reconstructedTerrain && !legacyDepthCut && !matchesOwnedShape && (!hasTerrainPreview || coveredTerrain)) {
+                    if (!provenSection && surface(rasterDepth)) provenSection = sectionOwnsColor(rasterDepth, uv, false);
+                    if (provenSection || !surface(rasterDepth)) {
+                        // Daylight hits on the same verified plane give identical RGB in both
+                        // resolve paths. Keep the full edge search for misses, night cutouts,
+                        // native depth writes, scaled color and distant sky-adjacent recovery.
+                        ivec2 size = textureSize(terrainDepth, 0);
+                        if (verified && !nightCutouts && !seedDepth && !translucent && surface(rasterDepth)
+                                && all(equal(size, textureSize(remixColor, 0))) && depthMatches(traced, rasterDepth, 0.0)) {
+                            float z = viewDepth(rasterDepth);
+                            if (z <= 36.0 || all(greaterThanEqual(textureSize(remixDepth, 0), size))
+                                    || !adjacentHostSky(pixel, size)) {
+                                vec3 rgb = texelFetch(remixColor, ivec2(pixel.x, size.y - 1 - pixel.y), 0).rgb;
+                                rgb = applyAerialPerspective(transitionLand(rgb, z), z);
+                                color = vec4(fadeTerrain(rgb, z, pixel, terrainPreviewColor), 1.0);
+                                return;
+                            }
+                        }
+                        vec3 edgeColor;
+                        if (displayEdge(pixel, rasterDepth, traced, verified, edgeColor)) {
+                            color = vec4(edgeColor, 1.0);
+                            return;
+                        }
+                    }
                 }
-                if (coveredTerrain && !legacyDepthCut && (fullyCoveredTerrain || partialTerrain)) {
+                if (verified) {
                     if (traced <= 0.0) discard;
                     bool hostSurface = surface(rasterDepth);
                     bool tracedSurface = surface(traced);
@@ -1220,7 +1244,7 @@ final class TerrainComposite implements AutoCloseable {
                         vec2 rayCenter = (floor(tracedUv * raySize) + 0.5) / raySize;
                         if (partialTerrain && !sectionOwnsColor(traced, vec2(rayCenter.x, 1.0 - rayCenter.y), false)) discard;
                     } else {
-                        bool checkSection = partialTerrain && !fullyCoveredTerrain;
+                        bool checkSection = !provenSection;
                         bool matchingRay = false;
                         if (checkSection) {
                             matchingRay = depthMatches(traced, rasterDepth, 0.0);
@@ -2223,7 +2247,10 @@ final class TerrainComposite implements AutoCloseable {
             glProgramUniform1i(program, repairEdges,
                     DIAGNOSTICS && Boolean.getBoolean("rtxremix.gtnh.debugDisableEdgeRepair") ? 0 : 1);
             glBindVertexArray(vao);
-            for (int bits = usedUnits; bits != 0; bits &= bits - 1) glBindSampler(Integer.numberOfTrailingZeros(bits), 0);
+            for (int bits = usedUnits; bits != 0; bits &= bits - 1) {
+                int i = Integer.numberOfTrailingZeros(bits);
+                if (samplerBindings[i] != 0) glBindSampler(i, 0);
+            }
             glBindTextureUnit(0, color);
             glBindTextureUnit(1, depth);
             if (reconstruct && effectiveKeepSky) {
@@ -2314,9 +2341,14 @@ final class TerrainComposite implements AutoCloseable {
         } finally {
             for (int bits = usedUnits; bits != 0; bits &= bits - 1) {
                 int i = Integer.numberOfTrailingZeros(bits);
-                glActiveTexture(GL_TEXTURE0 + i);
-                glBindTexture(i == SECTION_TEXTURE_UNIT ? GL_TEXTURE_BUFFER : GL_TEXTURE_2D, textureBindings[i]);
-                glBindSampler(i, samplerBindings[i]);
+                if (textureBindings[i] != 0) {
+                    glBindTextureUnit(i, textureBindings[i]);
+                } else {
+                    // glBindTextureUnit(i, 0) would also clear unrelated targets on this unit.
+                    glActiveTexture(GL_TEXTURE0 + i);
+                    glBindTexture(i == SECTION_TEXTURE_UNIT ? GL_TEXTURE_BUFFER : GL_TEXTURE_2D, 0);
+                }
+                if (samplerBindings[i] != 0) glBindSampler(i, samplerBindings[i]);
             }
             glActiveTexture(activeTexture);
             glBindVertexArray(previousVao);

@@ -67,8 +67,7 @@ final class BlockLights {
     private HashSet<Source> selected = new HashSet<>();
     private HashSet<Source> previousSelected = new HashSet<>();
     private final HashMap<EmitterKey, Placement> placements = new HashMap<>();
-    private final List<Candidate> candidates = new ArrayList<>();
-    private final CellCounts cellCounts = new CellCounts();
+    private final Selection selection = new Selection();
     private double cameraX, cameraY, cameraZ;
     private int originX, originZ;
     private int reconciledOriginX, reconciledOriginZ;
@@ -76,7 +75,6 @@ final class BlockLights {
     private boolean dirty = true;
     private boolean selectionDependsOnCamera = true;
     private boolean hasRangedAccents;
-    private int gatheredBudgetLights;
     private int indicatorCount;
     private int reconcileCount;
     private int maxLights = MAX_LIGHTS;
@@ -510,8 +508,7 @@ final class BlockLights {
             cameraX = x;
             cameraY = y;
             cameraZ = z;
-            candidates.clear();
-            gatheredBudgetLights = 0;
+            selection.clear();
             hasRangedAccents = false;
         }
         return dirty;
@@ -537,24 +534,21 @@ final class BlockLights {
                 dz += clampU * u.z + clampV * v.z;
             }
             double distance = dx * dx + dy * dy + dz * dz;
-            if (light.usesBlockLightBudget()) {
-                gatheredBudgetLights++;
-            } else {
+            if (!light.usesBlockLightBudget()) {
                 // A camera move can bring even the last culled accent back into range.
                 hasRangedAccents = true;
                 int range = light.type() == Emitter.LAMP_FACE ? LAMP_FACE_RANGE : INDICATOR_RANGE;
                 if (distance >= range * range) continue;
             }
-            candidates.add(new Candidate(light, distance));
+            selection.gather(light, distance);
         }
     }
 
     void draw() {
         if (dirty) {
-            chooseLights(candidates, selected, cellCounts, maxLights,
-                    gatheredBudgetLights, gatheredBudgetLights != candidates.size());
-            candidates.clear();
-            selectionDependsOnCamera = gatheredBudgetLights > maxLights || hasRangedAccents;
+            selection.choose(selected, maxLights);
+            selectionDependsOnCamera = selection.ordinary.size() > maxLights || hasRangedAccents;
+            selection.clear();
             boolean sameOrigin = reconciled && originX == reconciledOriginX && originZ == reconciledOriginZ;
             if (!sameOrigin || !selected.equals(previousSelected)) {
                 placements.clear();
@@ -587,72 +581,112 @@ final class BlockLights {
     }
 
     static void chooseLights(List<Candidate> candidates, HashSet<Source> selected, int maxLights) {
-        int budgetCount = 0;
-        for (var candidate : candidates) if (candidate.source().usesBlockLightBudget()) budgetCount++;
-        chooseLights(candidates, selected, new CellCounts(), maxLights, budgetCount, budgetCount != candidates.size());
+        var selection = new Selection();
+        for (var candidate : candidates) selection.gather(candidate.source(), candidate.distance());
+        selection.choose(selected, maxLights);
     }
 
-    private static void chooseLights(List<Candidate> candidates, HashSet<Source> selected, CellCounts counts,
-            int budgetLimit, int budgetCount, boolean hasAccents) {
-        selected.clear();
-        if (candidates.isEmpty()) return;
-        int limit = Math.max(1, budgetLimit);
-        int localQuota = Math.min(LOCAL_LIGHTS, Math.max(1, limit / 2));
-        int lampFaceBudget = Math.min(MAX_LAMP_FACES, Math.max(32, limit / 3));
-        if (budgetCount <= limit && !hasAccents) {
-            for (int i = 0, n = candidates.size(); i < n; i++) selected.add(candidates.get(i).source());
-            return;
+    /** Ordinary and accent lights use independent quotas and never compete for the same slots. */
+    private static final class Selection {
+        private final ArrayList<Candidate> ordinary = new ArrayList<>();
+        private final ArrayList<Candidate> accents = new ArrayList<>();
+        private final CellCounts counts = new CellCounts();
+        private final ArrayList<Candidate> scratch = new ArrayList<>();
+        private long[] distanceKeys = new long[0];
+        private Candidate[] ordered = new Candidate[0];
+
+        // One slot per currently gathered source. Only Source escapes into the selected set.
+        void gather(Source source, double distance) {
+            int i = ordinary.size() + accents.size();
+            if (i == scratch.size()) scratch.add(new Candidate(source, distance));
+            var candidate = scratch.get(i);
+            candidate.source = source;
+            candidate.distance = distance;
+            (source.usesBlockLightBudget() ? ordinary : accents).add(candidate);
         }
-        candidates.sort(BY_DISTANCE);
-        if (budgetCount <= limit) {
-            for (int i = 0, n = candidates.size(); i < n; i++) {
-                var source = candidates.get(i).source();
-                if (source.usesBlockLightBudget()) selected.add(source);
+
+        void clear() {
+            for (int i = 0, n = ordinary.size() + accents.size(); i < n; i++) scratch.get(i).source = null;
+            ordinary.clear();
+            accents.clear();
+        }
+
+        void choose(HashSet<Source> selected, int budgetLimit) {
+            selected.clear();
+            int limit = Math.max(1, budgetLimit);
+            if (ordinary.size() <= limit) {
+                for (int i = 0; i < ordinary.size(); i++) selected.add(ordinary.get(i).source());
+            } else {
+                chooseOrdinary(selected, limit);
             }
-        } else {
-            for (var candidate : candidates) {
-                if (selected.size() >= localQuota || candidate.distance() >= LOCAL_RADIUS * LOCAL_RADIUS) break;
-                if (!candidate.source().usesBlockLightBudget()) continue;
+            if (accents.isEmpty()) return;
+            int lampFaceBudget = Math.min(MAX_LAMP_FACES, Math.max(32, limit / 3));
+            int indicators = 0, lampFaces = 0;
+            accents.sort(BY_DISTANCE);
+            for (var candidate : accents) {
+                if (candidate.distance() >= LAMP_FACE_RANGE * LAMP_FACE_RANGE) break;
+                if (indicators >= MAX_INDICATORS && lampFaces >= lampFaceBudget) break;
+                var source = candidate.source();
+                if (source.type() == Emitter.LAMP_FACE) {
+                    if (lampFaces < lampFaceBudget && selected.add(source)) lampFaces++;
+                } else if (candidate.distance() < INDICATOR_RANGE * INDICATOR_RANGE
+                        && indicators < MAX_INDICATORS && selected.add(source)) indicators++;
+            }
+        }
+
+        private void chooseOrdinary(HashSet<Source> selected, int limit) {
+            sortOrdinary();
+            int localQuota = Math.min(LOCAL_LIGHTS, Math.max(1, limit / 2));
+            int first = 0;
+            while (first < ordinary.size() && selected.size() < localQuota) {
+                var candidate = ordinary.get(first);
+                if (candidate.distance() >= LOCAL_RADIUS * LOCAL_RADIUS) break;
                 selected.add(candidate.source());
+                first++;
             }
             counts.clear();
-            // Give separate areas a light before filling the remaining slots with nearby clusters.
+            // Locals do not consume area slots. Skip their prefix on every subsequent pass.
             for (int quota = 1; quota <= LIGHTS_PER_CELL && selected.size() < limit; quota *= 2) {
-                for (var candidate : candidates) {
-                    if (selected.size() >= limit) break;
-                    var source = candidate.source();
-                    if (!source.usesBlockLightBudget() || selected.contains(source)) continue;
+                for (int i = first; i < ordinary.size() && selected.size() < limit; i++) {
+                    var source = ordinary.get(i).source();
                     long cell = packCell(source.x() >> 5, source.y() >> 5, source.z() >> 5);
-                    if (counts.incrementIfBelow(cell, quota)) {
-                        selected.add(source);
-                    }
+                    counts.admit(cell, quota, selected, source);
                 }
             }
-            // Fill any remaining unused budget nearest-first so dense corridors do not cut off early.
-            if (selected.size() < limit) {
-                for (var candidate : candidates) {
-                    if (selected.size() >= limit) break;
-                    var source = candidate.source();
-                    if (!source.usesBlockLightBudget()) continue;
-                    selected.add(source);
-                }
+            // Backfill dense corridors in the original nearest-first order.
+            for (int i = first; i < ordinary.size() && selected.size() < limit; i++) {
+                selected.add(ordinary.get(i).source());
             }
         }
-        if (!hasAccents) return;
-        int indicators = 0;
-        int lampFaces = 0;
-        double indicatorLimit = INDICATOR_RANGE * INDICATOR_RANGE;
-        double lampFaceLimit = LAMP_FACE_RANGE * LAMP_FACE_RANGE;
-        for (var candidate : candidates) {
-            if (candidate.distance() >= lampFaceLimit) break;
-            if (indicators >= MAX_INDICATORS && lampFaces >= lampFaceBudget) break;
-            var source = candidate.source();
-            if (source.usesBlockLightBudget()) continue;
-            if (source.type() == Emitter.LAMP_FACE) {
-                if (lampFaces < lampFaceBudget && selected.add(source)) lampFaces++;
-            } else if (candidate.distance() < indicatorLimit && indicators < MAX_INDICATORS && selected.add(source)) {
-                indicators++;
+
+        private void sortOrdinary() {
+            int n = ordinary.size();
+            if (n < 1024) {
+                ordinary.sort(BY_DISTANCE);
+                return;
             }
+            if (distanceKeys.length < n) {
+                int capacity = n + (n >> 1);
+                distanceKeys = new long[capacity];
+                ordered = new Candidate[capacity];
+            }
+            // Squared distances are nonnegative. The rounded key is monotone, never final:
+            // refine collisions using the original double, XYZ and stable enumeration order.
+            for (int i = 0; i < n; i++) {
+                int coarse = Float.floatToIntBits((float) ordinary.get(i).distance());
+                distanceKeys[i] = ((long) coarse << 32) | i;
+            }
+            Arrays.sort(distanceKeys, 0, n);
+            int first = 0;
+            for (int i = 0; i < n; i++) {
+                ordered[i] = ordinary.get((int) distanceKeys[i]);
+                if (i + 1 == n || (distanceKeys[i] >>> 32) != (distanceKeys[i + 1] >>> 32)) {
+                    if (i > first) Arrays.sort(ordered, first, i + 1, BY_DISTANCE);
+                    first = i + 1;
+                }
+            }
+            for (int i = 0; i < n; i++) ordinary.set(i, ordered[i]);
+            Arrays.fill(ordered, 0, n, null);
         }
     }
 
@@ -720,12 +754,10 @@ final class BlockLights {
         selected.clear();
         previousSelected.clear();
         placements.clear();
-        candidates.clear();
-        cellCounts.clear();
+        selection.clear();
         reconciled = false;
         selectionDependsOnCamera = true;
         hasRangedAccents = false;
-        gatheredBudgetLights = 0;
         indicatorCount = 0;
         invalidate();
     }
@@ -754,7 +786,18 @@ final class BlockLights {
                     0, Emitter.GENERIC, 0, false, this, null, 0);
         }
     }
-    record Candidate(Source source, double distance) {}
+    static final class Candidate {
+        private Source source;
+        private double distance;
+
+        Candidate(Source source, double distance) {
+            this.source = source;
+            this.distance = distance;
+        }
+
+        Source source() { return source; }
+        double distance() { return distance; }
+    }
     record EmitterKey(int x, int y, int z, Emitter type, Lamp lamp, int slot) {}
     private record Placement(Source source, int originX, int originZ) {}
     private record PlaneGroup(Emitter type, int orientation, int plane, int level, int sizeBits,
@@ -773,23 +816,22 @@ final class BlockLights {
             }
         }
 
-        boolean incrementIfBelow(long key, int quota) {
+        // Dense rooms quickly saturate. Check the primitive cell before hashing a full lamp payload.
+        void admit(long key, int quota, HashSet<Source> selected, Source source) {
             if (size * 2 >= keys.length) rehash();
             int mask = keys.length - 1;
             int slot = mix(key) & mask;
             while (values[slot] != 0) {
                 if (keys[slot] == key) {
-                    if (values[slot] >= quota) return false;
-                    values[slot]++;
-                    return true;
+                    if (values[slot] < quota && selected.add(source)) values[slot]++;
+                    return;
                 }
                 slot = (slot + 1) & mask;
             }
-            if (quota <= 0) return false;
+            if (!selected.add(source)) return;
             keys[slot] = key;
             values[slot] = 1;
             size++;
-            return true;
         }
 
         private void rehash() {

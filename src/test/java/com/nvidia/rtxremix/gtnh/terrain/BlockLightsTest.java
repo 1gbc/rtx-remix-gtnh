@@ -24,6 +24,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class BlockLightsTest {
     @Test
+    void largeLightBatchRefinesRoundedDistanceTiesBeforeApplyingCellQuotas() {
+        var nearest = light(63, 70, 0, 10000.00001);
+        var farther = light(-1, 70, 0, 10000.00002);
+        var candidates = new ArrayList<BlockLights.Candidate>();
+        candidates.add(farther);
+        for (int i = 0; i < 1100; i++) candidates.add(light(i, 70, 1, 11000 + i));
+        candidates.add(nearest);
+        var selected = new HashSet<BlockLights.Source>();
+        BlockLights.chooseLights(candidates, selected, 1);
+        assertEquals(java.util.Set.of(nearest.source()), selected);
+        candidates.set(0, light(-1, 70, 0, nearest.distance()));
+        BlockLights.chooseLights(candidates, selected, 1);
+        assertEquals(java.util.Set.of(farther.source()), selected);
+    }
+
+    @Test
     void conflictingStatesResolveBeforeBudgetingAndDoNotSurviveAReplacement() {
         var wall = new BlockLights.Source(15, 64, -16, 12, BlockLights.Emitter.TORCH, 1, false);
         var floor = new BlockLights.Source(15, 64, -16, 14, BlockLights.Emitter.TORCH, 5, false);
