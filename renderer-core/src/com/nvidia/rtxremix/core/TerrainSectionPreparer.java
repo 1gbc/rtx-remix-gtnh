@@ -1,8 +1,10 @@
 package com.nvidia.rtxremix.core;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -16,6 +18,7 @@ final class TerrainSectionPreparer<T> implements AutoCloseable {
     private static final long MAX_BYTES = 32L * 1024 * 1024;
 
     private final Map<Long, Job<T>> jobs = new HashMap<>();
+    private final Set<Long> queuedKeys = Collections.unmodifiableSet(jobs.keySet());
     private final ThreadPoolExecutor worker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
             new LinkedBlockingQueue<>(), task -> {
                 var thread = new Thread(task, "RTX Remix terrain preparation");
@@ -29,7 +32,7 @@ final class TerrainSectionPreparer<T> implements AutoCloseable {
         this.prepare = prepare;
     }
 
-    boolean contains(long key) { return jobs.containsKey(key); }
+    Set<Long> queuedKeys() { return queuedKeys; }
 
     boolean isReady(long key) {
         var job = jobs.get(key);
@@ -42,7 +45,7 @@ final class TerrainSectionPreparer<T> implements AutoCloseable {
     }
 
     void queue(long key, long bytes, List<T> splitSurfaces) {
-        if (contains(key) || !canQueue(bytes)) throw new IllegalStateException("Terrain preparation queue is full");
+        if (jobs.containsKey(key) || !canQueue(bytes)) throw new IllegalStateException("Terrain preparation queue is full");
         var inputs = List.copyOf(splitSurfaces);
         var task = new FutureTask<>(() -> inputs.stream().map(prepare).toList());
         worker.execute(task);

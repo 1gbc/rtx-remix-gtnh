@@ -37,7 +37,7 @@ final class AtlasAnimations {
     private final Consumer<ByteBuffer> freer;
     private final Map<Long, Region> pending = new LinkedHashMap<>();
     private final HashMap<Long, TileFingerprint> lastUploaded = new HashMap<>();
-    private final BitSet inUse = new BitSet();
+    final AtlasCellUsage usage = new AtlasCellUsage();
     private ByteBuffer pixelScratch;
     private ByteBuffer indicatorScratch;
     private long texture;
@@ -152,33 +152,12 @@ final class AtlasAnimations {
         }
     }
 
-    private static final int[] EMPTY_CELLS = new int[0];
-
-    static int[] compact(BitSet cells) {
-        int count = cells.cardinality();
-        if (count == 0) return EMPTY_CELLS;
-        int[] compacted = new int[count];
-        int i = 0;
-        for (int bit = cells.nextSetBit(0); bit >= 0; bit = cells.nextSetBit(bit + 1)) {
-            compacted[i++] = bit;
-        }
-        return compacted;
-    }
-
-    void beginFrame() { inUse.clear(); }
-
-    void use(BitSet cells) { inUse.or(cells); }
-
-    void use(int[] cells) {
-        for (int cell : cells) inUse.set(cell);
-    }
-
     private boolean containsUsedCell(int x, int y, int width, int height) {
         int lastColumn = (x + width - 1) / CELL;
         int lastRow = (y + height - 1) / CELL;
         for (int row = y / CELL; row <= lastRow; row++) {
-            int used = inUse.nextSetBit(row * columns + x / CELL);
-            if (used >= 0 && used <= row * columns + lastColumn) return true;
+            int first = row * columns;
+            if (usage.intersects(first + x / CELL, first + lastColumn)) return true;
         }
         return false;
     }
@@ -314,7 +293,7 @@ final class AtlasAnimations {
         indicators = Map.of();
         pending.clear();
         lastUploaded.clear();
-        inUse.clear();
+        usage.beginFrame();
         if (pixelScratch != null) {
             freer.accept(pixelScratch);
             pixelScratch = null;

@@ -1,5 +1,6 @@
 package com.nvidia.rtxremix.core;
 
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -14,6 +15,11 @@ public final class SectionCapture<T> implements AutoCloseable {
     private static final int SECTIONS_PER_FRAME = 4;
 
     private final Map<Long, Snapshot<T>> pending = new HashMap<>();
+    @SuppressWarnings("unchecked")
+    private final Snapshot<T>[] nearest = (Snapshot<T>[]) new Snapshot<?>[SECTIONS_PER_FRAME];
+    private final double[] distances = new double[SECTIONS_PER_FRAME];
+    private int batchSize;
+    private int nextIndex;
     private final TerrainSectionPreparer<T> preparation;
     private final TerrainCapturePressure pressure;
     private long bytes;
@@ -40,6 +46,8 @@ public final class SectionCapture<T> implements AutoCloseable {
 
     /** The loader copies its capture buffers only when a snapshot fits. */
     public void accept(TerrainSection section, int buildTime, long bytes, long preparedBytes, Supplier<List<T>> copy) {
+        // Splitting or publishing can call back into the loader and change the nearest batch.
+        batchSize = 0;
         long key = section.key();
         remove(key);
         if (pressure != null && !pressure.fits(pending.size() + 1, this.bytes + bytes)) {
@@ -52,6 +60,7 @@ public final class SectionCapture<T> implements AutoCloseable {
     }
 
     public void pruneDisposed() {
+        batchSize = 0;
         for (var it = pending.values().iterator(); it.hasNext();) {
             var snapshot = it.next();
             if (snapshot.section().isDisposed()) {
@@ -68,9 +77,21 @@ public final class SectionCapture<T> implements AutoCloseable {
 
     public void upload(double x, double y, double z, BooleanSupplier uploadAllowed,
             UnaryOperator<List<T>> split, BiConsumer<Snapshot<T>, List<T>> publish) {
+        if (pending.isEmpty()) return;
+        batchSize = 0;
+        try {
+            uploadBatch(x, y, z, uploadAllowed, split, publish);
+        } finally {
+            batchSize = 0;
+            Arrays.fill(nearest, null);
+        }
+    }
+
+    private void uploadBatch(double x, double y, double z, BooleanSupplier uploadAllowed,
+            UnaryOperator<List<T>> split, BiConsumer<Snapshot<T>, List<T>> publish) {
         long uploadGeneration = generation;
         while (uploadsRemaining > 0 && uploadAllowed.getAsBoolean()) {
-            var snapshot = nearest(x, y, z, false);
+            var snapshot = preparation == null ? nextPending(x, y, z) : nearestReady(x, y, z);
             if (snapshot == null) break;
             uploadsRemaining--;
             long key = snapshot.section().key();
@@ -83,7 +104,7 @@ public final class SectionCapture<T> implements AutoCloseable {
         }
         if (preparation == null) return;
         while (preparationsRemaining > 0 && preparation.canQueue(0)) {
-            var snapshot = nearest(x, y, z, true);
+            var snapshot = nextPending(x, y, z);
             if (snapshot == null || !preparation.canQueue(snapshot.preparedBytes())) return;
             preparationsRemaining--;
             var surfaces = split.apply(snapshot.surfaces());
@@ -98,20 +119,54 @@ public final class SectionCapture<T> implements AutoCloseable {
         return pending.get(snapshot.section().key()) == snapshot;
     }
 
-    private Snapshot<T> nearest(double x, double y, double z, boolean forPreparation) {
+    // Poll only the bounded worker queue. Jobs may finish while another section is uploaded.
+    private Snapshot<T> nearestReady(double x, double y, double z) {
         Snapshot<T> closest = null;
         double bestDistance = Double.POSITIVE_INFINITY;
-        for (var entry : pending.entrySet()) {
-            if (preparation != null && (forPreparation ? preparation.contains(entry.getKey())
-                    : !preparation.isReady(entry.getKey()))) continue;
-            var snapshot = entry.getValue();
+        for (var key : preparation.queuedKeys()) {
+            if (!preparation.isReady(key)) continue;
+            var snapshot = pending.get(key);
             double distance = snapshot.section().distanceSquared(x, y, z);
-            if (distance <= bestDistance) {
+            if (closest == null || nearer(distance, key, bestDistance, closest.section())) {
                 closest = snapshot;
                 bestDistance = distance;
             }
         }
         return closest;
+    }
+
+    private static boolean nearer(double distance, long key, double otherDistance, TerrainSection other) {
+        return distance < otherDistance || (distance == otherDistance && key < other.key());
+    }
+
+    private Snapshot<T> nextPending(double x, double y, double z) {
+        if (nextIndex >= batchSize) selectPending(x, y, z);
+        return nextIndex < batchSize ? nearest[nextIndex++] : null;
+    }
+
+    // A frame takes at most four snapshots. Keep just that ordered prefix in one pass.
+    private void selectPending(double x, double y, double z) {
+        nextIndex = batchSize = 0;
+        var queued = preparation == null ? null : preparation.queuedKeys();
+        if (queued != null && queued.size() == pending.size()) return;
+        for (var entry : pending.entrySet()) {
+            if (queued != null && queued.contains(entry.getKey())) continue;
+            var candidate = entry.getValue();
+            double distance = candidate.section().distanceSquared(x, y, z);
+            if (batchSize == SECTIONS_PER_FRAME && distance > distances[batchSize - 1]) continue;
+            int index = batchSize;
+            while (index > 0 && nearer(distance, entry.getKey(), distances[index - 1], nearest[index - 1].section())) {
+                if (index < SECTIONS_PER_FRAME) {
+                    distances[index] = distances[index - 1];
+                    nearest[index] = nearest[index - 1];
+                }
+                index--;
+            }
+            if (index == SECTIONS_PER_FRAME) continue;
+            nearest[index] = candidate;
+            distances[index] = distance;
+            if (batchSize < SECTIONS_PER_FRAME) batchSize++;
+        }
     }
 
     private void remove(long key) {
@@ -129,6 +184,7 @@ public final class SectionCapture<T> implements AutoCloseable {
 
     public void clear() {
         generation++;
+        batchSize = 0;
         if (preparation != null) preparation.clear();
         if (pressure != null) pressure.clear();
         pending.clear();

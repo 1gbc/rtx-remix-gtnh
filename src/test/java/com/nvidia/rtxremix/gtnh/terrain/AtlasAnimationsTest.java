@@ -25,7 +25,7 @@ class AtlasAnimationsTest {
             return ByteBuffer.allocate(size);
         }, buffer -> frees[0]++);
         animations.bind(1, 42L, 64, 64, TextureFormat.RGBA8_SRGB, null);
-        animations.use(new int[] {0});
+        animations.usage.use(cells -> cells.set(0));
 
         var frameA = new int[16 * 16];
         Arrays.fill(frameA, 0xFF112233);
@@ -74,7 +74,7 @@ class AtlasAnimationsTest {
         // Re-binding clears cached frame hashes and frees scratch buffers so the first frame uploads again.
         animations.bind(1, 43L, 64, 64, TextureFormat.RGBA8_SRGB, null);
         assertEquals(1, frees[0], "re-bind must free previous scratch buffer");
-        animations.use(new int[] {0});
+        animations.usage.use(cells -> cells.set(0));
         animations.recordChecked(frameB, 16, 16, 0, 0);
         animations.flush();
         assertEquals(3, batches.size());

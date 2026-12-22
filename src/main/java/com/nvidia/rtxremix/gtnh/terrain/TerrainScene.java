@@ -59,7 +59,6 @@ public final class TerrainScene {
     private final List<DepthGeometry> visibleClearGlass = new ArrayList<>();
     private final List<DepthGeometry> visibleMachines = new ArrayList<>();
     private final List<DepthGeometry> distantLeaves = new ArrayList<>();
-    private final BitSet scratchAtlasCells = new BitSet();
     public RemixMaterialStore.Material distantWater() {
         return distantWater(Layer.WATER);
     }
@@ -241,14 +240,14 @@ public final class TerrainScene {
         visibleClearGlass.clear();
         visibleMachines.clear();
         distantLeaves.clear();
-        if (atlas != null) atlas.animations.beginFrame();
+        if (atlas != null) atlas.animations.usage.beginFrame();
         boolean gatherLights = lights.beginFrame(cameraX, cameraY, cameraZ, originX, originZ);
         int drawn = chunks.draw(new ChunkManager.DrawState(cameraX, cameraY, cameraZ, originX, originZ,
                 drawWater && !waterUploadFailed, drawGlass && !glassUploadFailed,
                 drawClearGlass && !clearGlassUploadFailed, solidDistantLeaves,
                 terrainBlend.nativePtr, distantLeafBlend.nativePtr, decalBlend.nativePtr), withinRange, clearGlassReady,
                 (data, usesAtlas, machines, solidLeaves, water) -> {
-                    if (usesAtlas) atlas.animations.use(data.atlasCells());
+                    if (usesAtlas) atlas.animations.usage.use(data.atlasCells());
                     if (machines != null) visibleMachines.add(machines);
                     if (solidLeaves != null) distantLeaves.add(solidLeaves);
                     if (water != null) visibleWater.add(water);
@@ -314,8 +313,8 @@ public final class TerrainScene {
             if (layer.isClearGlass()) groupMask |= 1 << DrawGroup.CLEAR_CUTOUT.ordinal();
             if (layer.isWater() && !surface.synthesized()) hasHostWater = true;
         }
-        var atlasCells = scratchAtlasCells;
-        atlasCells.clear();
+        var usage = atlas.animations.usage;
+        var atlasCells = usage.beginSection();
         var meshLights = new ArrayList<>(sources);
         var opaque = (groupMask & (1 << DrawGroup.OPAQUE.ordinal())) != 0
                 ? uploadLayer(section, surfaces, DrawGroup.OPAQUE, game, atlasCells, meshLights, false) : null;
@@ -372,7 +371,7 @@ public final class TerrainScene {
                     ? uploadTranslucentFallback(section, surfaces, water == null, glass == null) : null;
             return new TerrainSectionMeshes<>(opaque, decal, leaves, water, glass, clearGlass,
                     fallbackDepth,
-                    new SectionData(meshLights, AtlasAnimations.compact(atlasCells)));
+                    new SectionData(meshLights, usage.finishSection(atlasCells)));
         } catch (RuntimeException | LinkageError error) {
             if (decal != null) discardLayerAfterFailure(error, decal);
             if (clearNative != null) discardLayerAfterFailure(error, clearNative);
@@ -728,6 +727,7 @@ public final class TerrainScene {
     }
 
     public void resetHostState() {
+        if (atlas != null) atlas.animations.usage.beginFrame();
         visibleWater.clear();
         visibleClearGlass.clear();
         visibleMachines.clear();
@@ -781,7 +781,7 @@ public final class TerrainScene {
 
     public void releaseWaterMaterials() { waterMaterial.close(); }
 
-    private record SectionData(List<BlockLights.Source> lightSources, int[] atlasCells) {}
+    private record SectionData(List<BlockLights.Source> lightSources, AtlasCellUsage.Section atlasCells) {}
 
     public static Layer waterLayer(BiomeGenBase biome) {
         if (BiomeDictionary.isBiomeOfType(biome, BiomeDictionary.Type.SWAMP)) return Layer.WATER_SWAMP;
