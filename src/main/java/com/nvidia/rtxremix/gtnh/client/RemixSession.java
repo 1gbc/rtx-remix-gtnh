@@ -2779,6 +2779,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 + (machineMask == null ? "" : ", " + machineMask.reusedShapeMasks() + " entity/chest depth mask reuses, "
                         + machineMask.savedShapeDraws() + " batched depth draws avoided")
                 + (specialMask == null ? "" : ", " + specialMask.reusedTranslucentMasks() + " translucent terrain mask reuses")
+                + (fallbackTranslucencyMask == null ? "" : ", " + fallbackTranslucencyMask.reusedTranslucentMasks() + " fallback mask reuses")
                 + (tessellatorColor == null ? "" : ", " + tessellatorHandoffs + " Tessellator color handoffs, "
                         + tessellatorReplays + " raster replays")
                 + (compositedFrames == 0 ? "" : ", RTX color " + outputWidth + "x" + outputHeight
