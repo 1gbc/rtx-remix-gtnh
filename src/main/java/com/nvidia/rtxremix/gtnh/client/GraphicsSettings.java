@@ -36,6 +36,12 @@ final class GraphicsSettings {
         return Integer.toString(clampedMin);
     }
 
+    static boolean useRayQueryRayGen(String renderer, String override, String preset, String current) {
+        if (!"1".equals(preset) || !"0".equals(current)) return false;
+        if (override != null) return Boolean.parseBoolean(override);
+        return renderer != null && renderer.startsWith("NVIDIA GeForce RTX 5070/");
+    }
+
     enum Option {
         PRESET("rtx.graphicsPreset", "5", "5", "0", "1", "2", "3", "4"),
         UPSCALER("rtx.upscalerType", "1", "1", "3", "0"),

@@ -927,3 +927,8 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** E 类兼容。保留官方驻留场景、提交和同步。1.21.1 整帧呈现没有 1.7.10 用于判定宿主颜色归属的列位图。只在已有 `TerrainComposite.setSectionColorCoverage` 写入点按内容去重。
 - **Required Differences** `RemixSession.collectSectionColorCoverage` 每帧仍检查版本与可见性。表含就绪和待上传两套位，原地复用，按对象或相机缓存会漏掉异步发布。每个合成器持有最后一次上传的 64 KiB 副本，逐字相等时跳过写入，仍更新视点与网格原点。未来取消混合归属表时一并移除。
 - **Tests** 329 项 JVM 测试、RTX 5070 `RenderOwnershipProbe`（含相同位图重定位、待上传转就绪与复用）、`NightCutoutProbe` 224 项。游戏测量条件见 BENCHMARKS。
+
+### 主光线查询的执行阶段
+
+- **Upstream Reference** 同上。**Reference Files** 公开 Runtime `src/dxvk/rtx_render/rtx_options.cpp#updateRaytraceModePresets`、`rtx_options.h` 与 `rtx_pathtracer_gbuffer.{h,cpp}`。配对 Java `RemixAPI.getConfigVariableResolved/setConfigVariable`。实测 2555bbc3 日志确认 0 是 Ray Query (CS)，1 是 Ray Query (RGS)，2 为 Trace Ray。
+- **Porting Strategy** B 类，使用 Runtime 原有 G-buffer 查询，不替换着色算法。**Required Differences** 仅在实测桌面 RTX 5070 自动配置且当前为 0 时请求 1。其他设备沿用上游，显式环境变量和自定义光追模式优先。**Tests** 331 项 JVM，隔离 GTNH 压力和森林路线见 BENCHMARKS。

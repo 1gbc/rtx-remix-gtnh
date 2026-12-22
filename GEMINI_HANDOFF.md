@@ -685,3 +685,5 @@ Codex 在 codex/dh-recovery 上完成多对象与低分辨率提前接管，尚�
 ### Codex 2026-12-22 · codex/frame-pacing
 
 基于 `gemini/base-fps-optimization`，独立重编译与 Test SHA-256 一致。请复核 `setSectionColorCoverage` 在重定位、待上传位变化、DH 与透明物同屏时的行为。保留所有权判定和每帧 fallback，尚未合入主线。
+
+请交叉检查 RTX 5070 自动模式的 G-buffer 请求和不同驱动上的慢帧情况。

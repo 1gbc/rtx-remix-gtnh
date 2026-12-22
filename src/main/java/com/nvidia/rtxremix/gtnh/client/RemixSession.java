@@ -347,6 +347,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             if (nativePresent) MainThreadExec.runOnMainThread(() -> api.startup(startup));
             else api.startup(startup);
             started = true;
+            configurePrimaryRayQuery(api);
             api.setConfigVariable("rtx.viewDistance.distanceMode", "0");
             api.setConfigVariable("rtx.playerModel.enableInPrimarySpace", "False");
             api.setConfigVariable("rtx.playerModel.enablePrimaryShadows", "True");
@@ -1182,6 +1183,24 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             RemixClient.LOG.info("RTX Remix submitted its first terrain frame ({} sections).", terrainSections);
         }
         return true;
+    }
+
+    private static void configurePrimaryRayQuery(RemixAPI api) {
+        String option = "rtx.renderPassGBufferRaytraceMode";
+        try {
+            // Keep the Runtime's custom mode and environment overrides. Only change where
+            // the same G-buffer ray query executes, never lighting, sampling or resolution.
+            if (System.getenv("DXVK_RENDER_PASS_GBUFFER_RAYTRACE_MODE") != null
+                    || System.getenv("DXVK_RAYTRACE_MODE_PRESET_TYPE") != null
+                    || !GraphicsSettings.useRayQueryRayGen(glGetString(GL_RENDERER),
+                            System.getProperty("rtxremix.gtnh.rayQueryRayGen"),
+                            api.getConfigVariableResolved("rtx.raytraceModePreset"),
+                            api.getConfigVariableResolved(option))) return;
+            api.setConfigVariable(option, "1");
+            RemixClient.LOG.info("Requested RTX G-buffer Ray Query (RGS).");
+        } catch (RuntimeException | LinkageError ex) {
+            RemixClient.LOG.warn("Keeping the Runtime's G-buffer execution mode.", ex);
+        }
     }
 
     static boolean shouldRequestNativePresent(String configuredProperty) {

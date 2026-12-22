@@ -275,3 +275,5 @@ Angelica 的 solid 和 cutout_mipped 共享一次提前提交机会。CeleritasT
 ### 2026-12-22 · 宿主覆盖表
 
 `TerrainComposite` 记录自身 GL 缓冲区最后收到的列位图。摄像机、眼点和网格原点仍独立逐帧绑定，区块可见性与资源就绪判定仍在当前帧完成。
+
+启动后通过现有 Runtime API 请求 G-buffer Ray Query 执行阶段，不改采样、DLSS、反弹或材质。

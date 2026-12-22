@@ -431,3 +431,5 @@ DLSS 地形轮廓处理兼容同帧实体形状附件和延后水面，保留形
 ### 2026-12-22 · Angelica 覆盖表
 
 内容相同的 128×128 R32UI 表复用现有缓冲。任一就绪位或待上传位变化都触发更新，包括静止视角。保持 Forge、DH、透明回退、DLSS、光照和 Runtime 配置。
+
+桌面 RTX 5070 自动路径默认请求 Ray Query (RGS)。`-Drtxremix.gtnh.rayQueryRayGen=false` 恢复 Runtime 选择。其他 GPU 默认不变。
