@@ -1,5 +1,7 @@
 # 兼容性记录
 
+> [本地七轮优化记录](LOCAL_2555BBC3.md)  ·  GTNH 2.9.3、Win10、Angelica 2.2.53 与 2555bbc3 的兼容性。
+
 ### 2026-12-20 天体、阴云、DH 雨滴与 DH 夜空修复验证
 
 - 目标环境：GTNH 2.9.0、Angelica 2.2.43、LWJGL3ify 3.0.42 与 Runtime `2555bbc3`（C API `0.19.0`）；旧版 Runtime 不能只换此 JAR。

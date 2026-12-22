@@ -1,5 +1,7 @@
 # 上游源码映射与差异审计
 
+> [本地七轮优化记录](LOCAL_2555BBC3.md)  ·  上游版本、复用范围和适配差异。
+
 ## 2026-12-20 上游大气散射倍率、sRGB 天体纹理与午夜水面合成修复
 
 - **Upstream Reference** NVIDIA `rtx-remix-minecraft` `main` `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime `2555bbc3` / C API `0.19.0`）与 CE `CloudSkyCompositor.java`、`SkyRenderer.java`、`AtmosphericSkyGenerator.java`。

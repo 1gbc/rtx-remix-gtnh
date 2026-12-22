@@ -1,5 +1,7 @@
 # 渲染架构与上游版本
 
+> [本地七轮优化记录](LOCAL_2555BBC3.md)  ·  区段队列、几何缓存、发光层及缩放时的资源归属。
+
 ## 2026-12-20 天体顶点、阴云归属、降水合成与 DH 夜空修复
 
 `SkyCelestials` 通过 `HardcodedVertex.writeTo` 写入完整的 64 字节结构体并在提交前校验实际写入字节数（修复手写 36 字节步长导致月旁红蓝三角畸变）。`OvercastDome` 通过 `RendererScene.textures()` 加载 DDS 并与保留天空灯共享引用计数，场景先清灯光再调用 `resetSkyLightState` 释放阴云纹理（修复首次降雨触发 `Texture is outside this scene`）。
