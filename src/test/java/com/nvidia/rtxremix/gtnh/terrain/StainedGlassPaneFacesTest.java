@@ -1,6 +1,8 @@
 package com.nvidia.rtxremix.gtnh.terrain;
 
 import com.nvidia.rtxremix.HardcodedVertex;
+import com.nvidia.rtxremix.core.TerrainSection;
+import com.nvidia.rtxremix.gtnh.terrain.TerrainScene.Layer;
 import org.junit.jupiter.api.Test;
 
 import java.nio.ByteBuffer;
@@ -30,6 +32,23 @@ class StainedGlassPaneFacesTest {
         assertEquals(0.001f, vertices.getFloat(QUAD_BYTES + 4));
         assertEquals(-1f, vertices.getFloat(QUAD_BYTES + 16));
         assertEquals(4f + LOW, vertices.getFloat(2 * QUAD_BYTES));
+    }
+
+    @Test
+    void stackedCenterCapsRequireTheSameStainedPaneOnBothSidesOfTheSectionBorder() {
+        var section = new TerrainSection(-16, 32, 16, new Object(), () -> false, true);
+        int cyan = TerrainMediaSnapshot.mediumId(Layer.STAINED_GLASS_PANE, 9);
+        for (int above : new int[] {cyan, cyan + 1, 0, TerrainMediaSnapshot.mediumId(Layer.STAINED_GLASS, 9)}) {
+            var media = TerrainMediaSnapshot.capture(section, (x, y, z) ->
+                    x == -13 && z == 20 ? y == 47 ? cyan : y == 48 ? above : 0 : 0);
+            var vertices = ByteBuffer.allocate(3 * QUAD_BYTES);
+            cap(vertices, 3f, 15.999f, 4f, LOW, HIGH, LOW, HIGH, true);
+            cap(vertices, 3f, 15.001f, 4f, LOW, HIGH, LOW, HIGH, false);
+            cap(vertices, 3f, 15.5f, 4f, LOW, HIGH, LOW, HIGH, true);
+            vertices.flip();
+            assertEquals(above == cyan ? 8 : 12, StainedGlassPaneFaces.removeOverlappingCaps(vertices, media));
+            assertEquals(above == cyan ? 15.001f : 15.999f, vertices.getFloat(4));
+        }
     }
 
     @Test

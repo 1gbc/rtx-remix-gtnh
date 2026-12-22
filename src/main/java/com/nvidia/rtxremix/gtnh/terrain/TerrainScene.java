@@ -657,7 +657,8 @@ public final class TerrainScene {
         }
         if (layer == Layer.STAINED_GLASS_PANE || layer == Layer.CHISEL_STAINED_GLASS_PANE
                 || (layer == Layer.CLEAR_GLASS_PANE && group == DrawGroup.CLEAR_VOLUME)) {
-            count = StainedGlassPaneFaces.removeOverlappingCaps(vertices);
+            count = StainedGlassPaneFaces.removeOverlappingCaps(vertices,
+                    layer == Layer.STAINED_GLASS_PANE ? source.media() : null);
         }
         if (layer == Layer.BUILDCRAFT_OIL) count = TerrainFaceLayers.retainOutwardFluidFaces(vertices, count);
         if (layer.isDoubleSidedGlass()) count = TerrainFaceLayers.retainOutwardCubeFaces(vertices, count);

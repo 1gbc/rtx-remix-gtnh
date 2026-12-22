@@ -128,6 +128,14 @@ final class TerrainMediaSnapshot {
 
     private static int index(int x, int y, int z) { return x + 1 + SIDE * (y + 1 + SIDE * (z + 1)); }
 
+    /** Matches Angelica's vertical pane join against the captured build, including its one-block halo. */
+    boolean joinsStainedPanes(int x, int boundaryY, int z) {
+        int wx = section.x() + x, wy = section.y() + boundaryY, wz = section.z() + z;
+        int below = mediumAt(wx, wy - 1, wz, false);
+        int dye = below - mediumId(Layer.STAINED_GLASS_PANE, 0);
+        return dye >= 0 && dye < 16 && mediumAt(wx, wy, wz, false) == below;
+    }
+
     int stainedGlassDye(ByteBuffer vertices, int first, Layer layer) {
         int x = TranslucentMediaBoundary.ownerCoordinate(vertices, first, 0);
         int y = TranslucentMediaBoundary.ownerCoordinate(vertices, first, 4);

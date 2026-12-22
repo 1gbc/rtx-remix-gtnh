@@ -16,6 +16,10 @@ final class StainedGlassPaneFaces {
     private StainedGlassPaneFaces() {}
 
     static int removeOverlappingCaps(ByteBuffer vertices) {
+        return removeOverlappingCaps(vertices, null);
+    }
+
+    static int removeOverlappingCaps(ByteBuffer vertices, TerrainMediaSnapshot stainedPanes) {
         var caps = new HashMap<Plane, Caps>();
         for (int first = 0; first < vertices.limit(); first += QUAD_BYTES) {
             float normalY = vertices.getFloat(first + 16);
@@ -54,10 +58,22 @@ final class StainedGlassPaneFaces {
                 clipX(vertices, faces.center, x + UPPER_EDGE, false);
             } else if (faces.xBar >= 0 || faces.zBar >= 0) {
                 discarded.set(faces.center / QUAD_BYTES);
+            } else if (stainedPanes != null) {
+                // Et Futurum's isolated thin post can contribute both 0.999 and 0.001 caps
+                // when its legacy static MCPatcher edge lookup fails on threaded Angelica.
+                var plane = cap.getKey();
+                int boundary = Math.round(plane.y());
+                float inset = plane.upward() ? boundary - plane.y() : plane.y() - boundary;
+                if (inset >= 0f && inset <= 0.002f && stainedPanes.joinsStainedPanes(plane.x(), boundary, plane.z())) {
+                    discarded.set(faces.center / QUAD_BYTES);
+                }
             }
         }
 
-        if (discarded.isEmpty()) return vertices.limit() / STRIDE;
+        // A material split containing only caps has no side wall to prove a closed replacement.
+        if (discarded.isEmpty() || discarded.cardinality() == vertices.limit() / QUAD_BYTES) {
+            return vertices.limit() / STRIDE;
+        }
         int write = 0;
         for (int first = 0; first < vertices.limit(); first += QUAD_BYTES) {
             if (discarded.get(first / QUAD_BYTES)) continue;
