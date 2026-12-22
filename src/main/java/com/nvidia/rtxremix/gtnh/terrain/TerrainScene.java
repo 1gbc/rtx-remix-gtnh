@@ -373,7 +373,7 @@ public final class TerrainScene {
                     ? uploadTranslucentFallback(section, surfaces, water == null, glass == null) : null;
             return new TerrainSectionMeshes<>(opaque, decal, leaves, water, glass, clearGlass,
                     fallbackDepth,
-                    new SectionData(meshLights, usage.finishSection(atlasCells)));
+                    new SectionData(BlockLights.uniqueSources(meshLights), usage.finishSection(atlasCells)));
         } catch (RuntimeException | LinkageError error) {
             if (decal != null) discardLayerAfterFailure(error, decal);
             if (clearNative != null) discardLayerAfterFailure(error, clearNative);
@@ -641,8 +641,13 @@ public final class TerrainScene {
         int count = source.vertexCount();
         source.writeRemixVertices(vertices);
         var layer = source.layer();
-        if (layer == Layer.DECAL) {
+        // Work within one material/dye and one submission only. Opposite windings, CTM
+        // borders, layer offsets and intentional overlays differ in their vertex bytes.
+        if (layer == Layer.DECAL || group == DrawGroup.WATER || group == DrawGroup.GLASS
+                || group == DrawGroup.CLEAR_VOLUME || group == DrawGroup.CLEAR_CUTOUT) {
             count = TerrainFaceLayers.removeIdenticalQuads(vertices, count);
+        }
+        if (layer == Layer.DECAL) {
             TerrainDecals.writeBounds(vertices, count, BlockGrass.getIconSideOverlay(), atlas.pbr::decalSpriteAt);
         }
         if (layer.isWater()) {

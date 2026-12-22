@@ -2457,6 +2457,21 @@ final class RenderOwnershipProbe {
             }
             glTextureParameteri(rays, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
             glTextureParameteri(rays, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            // A reconstructed white overshoot exceeds both a flat wall and its neighboring sky.
+            // Preserve the exact same bright feature when a foreground ray actually supports it.
+            for (float hit : new float[]{1f, OPAQUE}) {
+                glClearTexImage(host, 0, GL_RGBA, GL_FLOAT, stack.floats(1f, 1f, 1f, 1f));
+                glClearTexImage(rays, 0, GL_RED, GL_FLOAT, stack.floats(hit));
+                glClearTexImage(color, 0, GL_RGBA, GL_FLOAT, stack.floats(0.5f,0.5f,0.5f,1f));
+                glClearTexSubImage(color, 0, 0, 0, 0, 4, 9, 1, GL_RGBA, GL_FLOAT, stack.floats(0.2f,0.2f,0.2f,1f));
+                glClearTexSubImage(color, 0, 4, 4, 0, 1, 1, 1, GL_RGBA, GL_FLOAT, stack.floats(1f,1f,1f,1f));
+                composite.captureTerrainPreview(target, true);
+                require(composite.drawTerrain(target, color, rays, 0.05f, 256f, false,
+                        0, 0, null, false, true, null, false), "daylight rim");
+                int edge = readColor(4, 4);
+                require(hit < 1f ? edge == 0xffffff : Math.abs((edge & 255) - 128) <= 1,
+                        "only clamp unverified sky overshoot " + hit + " rgb=" + Integer.toHexString(edge));
+            }
             // The raster sees a second leaf instead of sky on the right.
             glClearTexImage(depth, 0, GL_DEPTH_COMPONENT, GL_FLOAT, stack.floats(0.96f));
             glClearTexSubImage(depth, 0, 0, 0, 0, 5, 9, 1, GL_DEPTH_COMPONENT, GL_FLOAT, stack.floats(OPAQUE));

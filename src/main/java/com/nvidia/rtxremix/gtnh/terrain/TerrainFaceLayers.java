@@ -563,7 +563,7 @@ final class TerrainFaceLayers {
                         section.z() + (double) center.z,
                         lamp.width() * metersPerU, lamp.height() * metersPerV, directionU, directionV, outward,
                         lamp.red(), lamp.green(), lamp.blue()).source();
-                if (!sources.contains(source)) sources.add(source);
+                sources.add(source); // Coalesce all material batches together at section publication.
             }
         }
     }

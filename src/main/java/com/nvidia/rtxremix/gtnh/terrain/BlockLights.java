@@ -22,6 +22,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -441,6 +442,47 @@ final class BlockLights {
         return new Source(x, y, z, fixture.level(), type, fixture.side(), opaque, null, fixture.color(), fixture.slot());
     }
 
+    // Capture can report one panel more than once (multiple host batches). Resolve the
+    // emitter slot before applying quotas, once per new section, not in each camera sort.
+    static List<Source> uniqueSources(List<Source> captured) {
+        if (captured.isEmpty()) return List.of();
+        if (captured.size() == 1) return List.of(captured.get(0));
+        var slots = new LinkedHashMap<EmitterKey, Source>();
+        for (var light : captured) slots.merge(light.key(), light, BlockLights::preferState);
+        return List.copyOf(slots.values());
+    }
+
+    // Only compare states of the same stable emitter. An updated section replaces the
+    // entire earlier list; a dimmer or unpowered block cannot inherit its old brightness.
+    static Source preferState(Source a, Source b) {
+        if (a.equals(b)) return a;
+        int order = Integer.compare(a.level(), b.level());
+        if (order == 0) order = Integer.compare(a.orientation(), b.orientation());
+        if (order == 0) order = Boolean.compare(a.opaque(), b.opaque());
+        if (order == 0) order = Boolean.compare(a.color() != null, b.color() != null);
+        if (order == 0 && a.color() != null) {
+            order = Float.compare(a.color().red(), b.color().red());
+            if (order == 0) order = Float.compare(a.color().green(), b.color().green());
+            if (order == 0) order = Float.compare(a.color().blue(), b.color().blue());
+        }
+        if (order == 0) order = Boolean.compare(a.lamp() != null, b.lamp() != null);
+        if (order == 0 && a.lamp() != null) {
+            var first = a.lamp();
+            var second = b.lamp();
+            // The orientation defines the basis for a block rectangle. Indicator keys
+            // already include the full lamp, so overlapping distinct LEDs stay separate.
+            order = Float.compare(first.width(), second.width());
+            if (order == 0) order = Float.compare(first.height(), second.height());
+            if (order == 0) order = Double.compare(first.x(), second.x());
+            if (order == 0) order = Double.compare(first.y(), second.y());
+            if (order == 0) order = Double.compare(first.z(), second.z());
+            if (order == 0) order = Float.compare(first.red(), second.red());
+            if (order == 0) order = Float.compare(first.green(), second.green());
+            if (order == 0) order = Float.compare(first.blue(), second.blue());
+        }
+        return order >= 0 ? a : b;
+    }
+
     void invalidate() { dirty = true; }
 
     int maxLights() { return maxLights; }
@@ -518,8 +560,12 @@ final class BlockLights {
                 placements.clear();
                 int indicators = 0;
                 for (var source : selected) {
-                    placements.put(source.key(), new Placement(source, originX, originZ));
-                    if (source.lamp() != null && !source.type().isBlockFace()) indicators++;
+                    var key = source.key();
+                    var next = new Placement(source, originX, originZ);
+                    var prior = placements.putIfAbsent(key, next);
+                    if (prior != null) {
+                        if (preferState(prior.source(), source) == source) placements.put(key, next);
+                    } else if (source.lamp() != null && !source.type().isBlockFace()) indicators++;
                 }
                 if (active != null) active.reconcile(placements);
                 var spare = previousSelected;

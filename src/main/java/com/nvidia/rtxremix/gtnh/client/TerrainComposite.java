@@ -399,7 +399,7 @@ final class TerrainComposite implements AutoCloseable {
                             if (surface(optical) && optical <= nearby) continue;
                         }
                         if (terrainOnly && (nearby != texture(terrainPreviewDepth, rasterUv).r
-                                || any(notEqual(texture(rasterColor, rasterUv), texture(terrainPreviewColor, rasterUv))))) continue;
+                                || any(notEqual(texture(rasterColor, rasterUv).rgb, texture(terrainPreviewColor, rasterUv).rgb)))) continue;
                         if (!writtenColor(sampleUv)) continue;
                         float candidate = hostDepthFromRemix(texture(remixDepth, sampleUv).r);
                         if (!depthMatches(nearby, raster, slope)
@@ -454,11 +454,10 @@ final class TerrainComposite implements AutoCloseable {
                 // or a farther covered Pass 1 surface (such as another glass or water) behind it.
                 bool unchangedGlassDepth = glass && deferredWaterWritesDepth && after == before;
                 if (deferredWaterWritesDepth && !unchangedGlassDepth) {
-                    float distance = viewDepth(surfaceDepth);
-                    float tolerance = max(0.006, distance * 0.0004);
-                    float afterDistance = viewDepth(after);
-                    if (after >= before || (glass ? afterDistance < distance - tolerance
-                            : !sameWaterFront(after, surfaceDepth))) return 1.0;
+                    // A nearer occluder must disagree by more than the D24 raster precision.
+                    // A farther surface is valid through clear texels, never through water.
+                    if (after >= before || ((!glass || after < surfaceDepth)
+                            && !sameWaterFront(after, surfaceDepth))) return 1.0;
                 }
                 if (hasTranslucentFallback && texelFetch(translucentFallbackDepth, pixel, 0).r < before) return 1.0;
                 vec4 beforeColor = texelFetch(beforeWaterColor, pixel, 0);
@@ -646,13 +645,14 @@ final class TerrainComposite implements AutoCloseable {
                     if (hasTranslucentFallback && texelFetch(translucentFallbackDepth, pixel, 0).r < background) return false;
                     if (background != texelFetch(opaqueDepth, pixel, 0).r
                             || finalDepth != texelFetch(terrainBeforeEntities, pixel, 0).r
-                            || any(notEqual(backgroundColor, texelFetch(beforeWaterColor, pixel, 0)))
-                            || any(notEqual(finalColor, texelFetch(afterWaterColor, pixel, 0)))) return false;
+                            // Outside the actual translucent draw, DH may clear only sky alpha.
+                            || any(notEqual(backgroundColor.rgb, texelFetch(beforeWaterColor, pixel, 0).rgb))
+                            || any(notEqual(finalColor.rgb, texelFetch(afterWaterColor, pixel, 0).rgb))) return false;
                     // A covered physical layer behind this pane can change both the host depth and the traced hit.
                     if (finalDepth < depth && !depthMatches(finalDepth, depth, 0.0)) return false;
                     if (background == previewDepth && (background != finalDepth || any(notEqual(backgroundColor, finalColor)))
                             && hitsAtOrBeyond(traced, depth)) return true;
-                } else if (background != finalDepth || any(notEqual(backgroundColor, finalColor))) {
+                } else if (background != finalDepth || any(notEqual(backgroundColor.rgb, finalColor.rgb))) {
                     return false;
                 }
                 // An entity may have replaced the preview depth before the first raster checkpoint.
@@ -706,8 +706,16 @@ final class TerrainComposite implements AutoCloseable {
                         vec2(-1, -1), vec2(1, -1), vec2(-1, 1), vec2(1, 1),
                         vec2(-2, 0), vec2(2, 0), vec2(0, -2), vec2(0, 2));
                 int count = reduced ? 12 : 8;
+                // The depth grid may be much coarser than display color. Check the closest
+                // tap first in each axis, avoiding a fixed left bias when the camera moves.
+                vec2 delta = tracedUv * vec2(raySize) - rayCenter;
+                vec2 direction = mix(vec2(-1.0), vec2(1.0), greaterThanEqual(delta, vec2(0.0)));
+                bool swapAxes = abs(delta.y) > abs(delta.x);
                 for (int index = 0; index < count; index++) {
-                    vec2 ray = (rayCenter + offsets[index]) / vec2(raySize);
+                    int tap = index < 4 ? (index == 1 ? 2 : (index == 2 ? 1 : index)) : index;
+                    vec2 offset = offsets[tap];
+                    if (swapAxes) offset = offset.yx;
+                    vec2 ray = (rayCenter - offset * direction) / vec2(raySize);
                     if (any(lessThan(ray, vec2(0))) || any(greaterThan(ray, vec2(1)))) continue;
                     ivec2 neighbor = clamp(ivec2(remixUv(ray) * vec2(size)), ivec2(0), size - 1);
                     vec2 nearby = texelFetch(waterMask, neighbor, 0).rg;
@@ -907,6 +915,38 @@ final class TerrainComposite implements AutoCloseable {
                         * smoothstep(0.03,0.12,f) * (1.0-smoothstep(1.75,2.75,f));
                 return mix(rgb,dark,weight);
             }
+            // Clamp only a neutral reconstruction overshoot on a confirmed sky silhouette.
+            // Two matching interior taps protect isolated wires, painted edges and cutouts.
+            vec3 limitSkyRim(ivec2 pixel, ivec2 size, float host, vec3 rgb) {
+                const ivec2 axes[4] = ivec2[4](ivec2(1,0), ivec2(-1,0), ivec2(0,1), ivec2(0,-1));
+                for (int i = 0; i < 4; ++i) {
+                    ivec2 stepIn = axes[i];
+                    ivec2 outside = pixel - stepIn, inside = pixel + stepIn, farIn = inside + stepIn;
+                    if (any(lessThan(min(outside,farIn),ivec2(0))) || any(greaterThanEqual(max(outside,farIn),size))) continue;
+                    if (texelFetch(terrainDepth, outside, 0).r < 1.0) continue;
+                    float d1 = texelFetch(terrainDepth, inside, 0).r;
+                    float d2 = texelFetch(terrainDepth, farIn, 0).r;
+                    if (!surface(d1) || !surface(d2)) continue;
+                    float slope = 0.5 * (d2 - host);
+                    if (abs(d1 - host - slope) > max(2.0 / 16777216.0, abs(slope) * 0.125)) continue;
+                    if (hasTerrainPreview && (texelFetch(terrainPreviewDepth, inside, 0).r != d1
+                            || texelFetch(terrainPreviewDepth, farIn, 0).r != d2
+                            || texelFetch(terrainPreviewDepth, outside, 0).r < 1.0)) continue;
+                    if ((deferredWater || hasGlass) && (texelFetch(waterMask, inside, 0).r <= d1
+                            || texelFetch(waterMask, farIn, 0).r <= d2)) continue;
+                    ivec2 ray = ivec2(pixel.x, size.y - 1 - pixel.y);
+                    ivec2 offset = ivec2(stepIn.x, -stepIn.y);
+                    vec4 sky = texelFetch(remixColor, ray - offset, 0);
+                    vec4 a = texelFetch(remixColor, ray + offset, 0);
+                    vec4 b = texelFetch(remixColor, ray + 2 * offset, 0);
+                    if (checkRemixAlpha && min(sky.a, min(a.a,b.a)) < 1.0) continue;
+                    if (dot(a.rgb-b.rgb,a.rgb-b.rgb) > 0.0144) continue;
+                    vec3 excess = rgb - max(sky.rgb, max(a.rgb,b.rgb));
+                    float white = min(excess.r, min(excess.g, excess.b));
+                    return rgb - vec3(white * smoothstep(0.025, 0.10, white));
+                }
+                return rgb;
+            }
             // Reconstructed color lives on the display grid. A jittered primary ray can
             // miss this pixel even at 1:1 (DLAA); use the raster silhouette for coverage.
             bool displayEdge(ivec2 pixel, float host, float hit, bool verified, out vec3 lit) {
@@ -953,6 +993,8 @@ final class TerrainComposite implements AutoCloseable {
                     if (!supported) return false;
                 }
                 if (nightCutouts) rgb = layeredCutout(pixel, ray, size, rgb);
+                else if (repairEdges && verified && farthest >= 1.0 && !surface(hit)
+                        && min(rgb.r,min(rgb.g,rgb.b)) > 0.25) rgb = limitSkyRim(pixel, size, host, rgb);
                 lit = applyAerialPerspective(transitionLand(rgb,z),z);
                 if (hasTerrainPreview) lit = fadeTerrain(lit,z,pixel,terrainPreviewColor);
                 return true;
@@ -1015,7 +1057,8 @@ final class TerrainComposite implements AutoCloseable {
                         }
                     }
                     vec3 edgeColor;
-                    if (!earlyPass0 && !nativeRtxSky && displayEdge(pixel,hostDepth,rayDepth,true,edgeColor)) {
+                    if (!earlyPass0 && (!nativeRtxSky || (surface(hostDepth) && !surface(rayDepth)))
+                        && displayEdge(pixel,hostDepth,rayDepth,true,edgeColor)) {
                         color = vec4(edgeColor,1.0);
                         gl_FragDepth = hostDepth;
                         return;

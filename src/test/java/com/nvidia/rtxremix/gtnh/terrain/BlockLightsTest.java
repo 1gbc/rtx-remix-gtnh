@@ -24,6 +24,19 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class BlockLightsTest {
     @Test
+    void conflictingStatesResolveBeforeBudgetingAndDoNotSurviveAReplacement() {
+        var wall = new BlockLights.Source(15, 64, -16, 12, BlockLights.Emitter.TORCH, 1, false);
+        var floor = new BlockLights.Source(15, 64, -16, 14, BlockLights.Emitter.TORCH, 5, false);
+        var other = new BlockLights.Source(15, 64, -16, 14, BlockLights.Emitter.TORCH, 2, false);
+        var adjacent = new BlockLights.Source(16, 64, -16, 12, BlockLights.Emitter.TORCH, 1, false);
+        for (var batch : List.of(List.of(wall, floor, adjacent, floor, other), List.of(other, adjacent, floor, wall))) {
+            assertEquals(List.of(floor, adjacent), BlockLights.uniqueSources(batch));
+        }
+        assertEquals(List.of(wall), BlockLights.uniqueSources(List.of(wall, wall)));
+        assertTrue(BlockLights.uniqueSources(List.of()).isEmpty());
+    }
+
+    @Test
     void usesTheLampColorInNativeRadianceAndKeepsItsIdentityAcrossColorChanges() {
         var red = new BlockLights.Source(12, 65, 13, 15, BlockLights.Emitter.MULTIPART, 2, false,
                 null, BlockLightColor.fromRgb555(31 << 10), 1);
