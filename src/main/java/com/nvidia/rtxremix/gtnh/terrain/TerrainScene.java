@@ -575,9 +575,9 @@ public final class TerrainScene {
                     }
                 }
                 surfaces.add(new TerrainSurface(format, layer, regular, prepared, source.media(), source.emission(),
-                        source.synthesized(), false));
+                        source.synthesized(), false, source.meshFlags()));
                 surfaces.add(new TerrainSurface(format, layer, sss, prepared, source.media(), source.emission(),
-                        source.synthesized(), true));
+                        source.synthesized(), true, source.meshFlags()));
             }
         }
         return surfaces;
@@ -726,7 +726,7 @@ public final class TerrainScene {
         atlas.animations.collectCells(vertices, count, atlasCells);
         return new MeshUploader.WrittenSurface(count,
                 atlas.material(group == DrawGroup.CLEAR_CUTOUT ? Layer.CUTOUT : layer, source.emission(), dye,
-                        group != DrawGroup.CLEAR_CUTOUT && source.subsurface()));
+                        group != DrawGroup.CLEAR_CUTOUT && source.subsurface()), source.meshFlags());
     }
 
     private DepthGeometry createDepthGeometry(TerrainSection section, FloatBuffer positions) {

@@ -200,7 +200,7 @@ final class TerrainFaceLayers {
             }
             grouped.forEach((fixture, buffer) -> result.add(new TerrainSurface(
                     source.format(), layer, buffer.array(), true, source.media(), fixture, source.synthesized(),
-                    fixture == null && source.subsurface())));
+                    fixture == null && source.subsurface(), source.meshFlags())));
         }
         return result;
     }

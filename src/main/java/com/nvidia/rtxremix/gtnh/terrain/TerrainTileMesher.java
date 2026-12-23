@@ -1,6 +1,7 @@
 package com.nvidia.rtxremix.gtnh.terrain;
 
 import com.nvidia.rtxremix.HardcodedVertex;
+import com.nvidia.rtxremix.MeshInfoSurfaceTriangles;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -130,7 +131,11 @@ final class TerrainTileMesher {
                 System.arraycopy(data, q*Q, compact, out, Q);
                 out += Q;
             }
-            return new TerrainSurface(source.format(), source.layer(), compact, true, null);
+            // The C API ignores vertex bounds without this per-surface flag. Unmerged
+            // quads in the same buffer keep the documented zero/zero opt-out.
+            return new TerrainSurface(source.format(), source.layer(), compact, true, source.media(),
+                    source.emission(), source.synthesized(), source.subsurface(),
+                    source.meshFlags() | MeshInfoSurfaceTriangles.TEXCOORD_BOUNDS);
         }
 
         private void register(ByteBuffer b, int p) {

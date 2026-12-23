@@ -27,7 +27,9 @@ public final class MeshUploader {
             this(maxVertices, includeInDepth, Topology.QUADS, writer);
         }
     }
-    public record WrittenSurface(int vertexCount, Material material) {}
+    public record WrittenSurface(int vertexCount, Material material, int flags) {
+        public WrittenSurface(int vertexCount, Material material) { this(vertexCount, material, 0); }
+    }
     public record Upload<D>(Mesh mesh, D depthGeometry) {}
 
     public enum DepthWinding { REMIX, REVERSED }
@@ -81,6 +83,7 @@ public final class MeshUploader {
                     throw new IllegalArgumentException("Mesh writer returned inconsistent vertex data");
                 }
                 surface.vertexCount = count;
+                surface.flags = result.flags();
                 surface.indexCount = source.topology() == Topology.QUADS ? QuadIndexBuffer.indexCount(count) : count;
                 materials.add(result.material());
                 if (source.includeInDepth()) depthSurfaces.add(surface);

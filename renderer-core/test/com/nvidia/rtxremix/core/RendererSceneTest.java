@@ -18,6 +18,25 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class RendererSceneTest {
     @Test
+    void onlyTheTiledSurfaceEnablesUvBoundsAtTheNativeMeshBoundary() {
+        var fixture = new Fixture(false);
+        try (var indices = new QuadIndexBuffer(ByteBuffer::allocateDirect, ignored -> {})) {
+            var uploader = new MeshUploader(indices, ByteBuffer::allocateDirect, ignored -> {});
+            var tiled = new MeshUploader.Source(4, false, vertices -> {
+                for (int i = 0; i < 4; i++) {
+                    vertices.putInt(i * HardcodedVertex.STRIDE + 40, HardcodedVertex.packHalf2x16(.25f, .5f));
+                }
+                return new MeshUploader.WrittenSurface(4, fixture.material, MeshInfoSurfaceTriangles.TEXCOORD_BOUNDS);
+            });
+            var plain = new MeshUploader.Source(4, false, vertices -> new MeshUploader.WrittenSurface(4, fixture.material));
+            var upload = uploader.upload(fixture.scene.terrain(), List.of(plain, tiled, plain),
+                    MeshUploader.DepthWinding.REVERSED, ignored -> fail("No depth geometry requested"));
+            assertEquals(List.of(0, MeshInfoSurfaceTriangles.TEXCOORD_BOUNDS, 0), fixture.surfaceFlags);
+            upload.mesh().discard();
+        }
+    }
+
+    @Test
     void sceneClearsEntityPlacementsAndReleasesMeshesBeforeReloadingHostTextures() {
         var fixture = new Fixture(false);
         try (var indices = new QuadIndexBuffer(ByteBuffer::allocateDirect, memory -> {})) {
@@ -561,6 +580,7 @@ class RendererSceneTest {
     }
 
     private static final class Fixture implements RemixMeshStore.Backend, RendererScene.HostResources {
+        List<Integer> surfaceFlags;
         final List<String> calls = new ArrayList<>();
         final List<Placement> placements = new ArrayList<>();
         final RendererScene scene;
@@ -586,6 +606,7 @@ class RendererSceneTest {
 
         @Override
         public long create(MeshInfo description) {
+            surfaceFlags = java.util.Arrays.stream(description.surfaces).map(s -> s.flags).toList();
             for (var surface : description.surfaces) assertEquals(1, surface.material);
             calls.add("create");
             return 2;

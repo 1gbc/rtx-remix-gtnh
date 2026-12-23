@@ -134,7 +134,7 @@ final class StoneSpriteTexture implements AutoCloseable {
 
         private static TerrainSurface withData(TerrainSurface surface, byte[] data) {
             return new TerrainSurface(surface.format(), surface.layer(), data, surface.prepared(), surface.media(),
-                    surface.emission(), surface.synthesized(), surface.subsurface());
+                    surface.emission(), surface.synthesized(), surface.subsurface(), surface.meshFlags());
         }
 
         private static boolean inside(ByteBuffer vertices, int start, int stride, TerrainSurface surface,

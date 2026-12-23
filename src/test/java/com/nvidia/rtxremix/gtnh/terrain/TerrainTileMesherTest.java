@@ -1,6 +1,7 @@
 package com.nvidia.rtxremix.gtnh.terrain;
 
 import com.nvidia.rtxremix.HardcodedVertex;
+import com.nvidia.rtxremix.MeshInfoSurfaceTriangles;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import org.junit.jupiter.api.Test;
@@ -15,6 +16,7 @@ class TerrainTileMesherTest {
             var input = wall(rotate);
             var joined = new TerrainTileMesher.Scratch().merge(input, tiles());
             assertEquals(4, joined.vertexCount());
+            assertEquals(MeshInfoSurfaceTriangles.TEXCOORD_BOUNDS, joined.meshFlags());
             var data = ByteBuffer.wrap(joined.data()).order(ByteOrder.nativeOrder());
             assertEquals(3f, data.getFloat(2*V));
             assertEquals(2f, data.getFloat(2*V+4));
@@ -34,11 +36,14 @@ class TerrainTileMesherTest {
         data.putInt(32,0xff002244);
         var joined = scratch.merge(input,tiles());
         assertTrue(joined.vertexCount() >= 12);
+        assertEquals(MeshInfoSurfaceTriangles.TEXCOORD_BOUNDS, joined.meshFlags());
+        assertEquals(0L, ByteBuffer.wrap(joined.data()).getLong(36), "Untiled first quad keeps zero bounds");
         assertEquals(0xff002244, ByteBuffer.wrap(joined.data()).order(ByteOrder.nativeOrder()).getInt(32));
         var cropped = wall(false);
         data = ByteBuffer.wrap(cropped.data()).order(ByteOrder.nativeOrder());
         for (int i=0; i<cropped.vertexCount(); i++) data.putFloat(i*V+24,data.getFloat(i*V+24)+0.02f);
         assertSame(cropped, scratch.merge(cropped,tiles()));
+        assertEquals(0, cropped.meshFlags());
         var clear = new TerrainTileMesher.Tiles(64,64);
         clear.add(16,32,16,16,ByteBuffer.allocate(64*64*4));
         var untouched = wall(false);
