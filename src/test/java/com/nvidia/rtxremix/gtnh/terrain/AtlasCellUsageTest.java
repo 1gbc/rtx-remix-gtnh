@@ -9,6 +9,35 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class AtlasCellUsageTest {
     @Test
+    void unchangedSubmissionsReuseTheUnionAndDroppingOrReplacingAnySectionInvalidatesIt() {
+        var usage = new AtlasCellUsage();
+        int[] visits = {0};
+        AtlasCellUsage.Section first = target -> { visits[0]++; target.set(12345); };
+        AtlasCellUsage.Section other = target -> target.set(700);
+        for (int i = 0; i < 2; i++) {
+            usage.beginFrame();
+            usage.use(first);
+            usage.use(other);
+            assertTrue(usage.intersects(12345, 12345));
+            assertTrue(usage.intersects(700, 700));
+        }
+        assertEquals(1, visits[0]);
+        usage.beginFrame();
+        usage.use(first);
+        assertFalse(usage.intersects(700, 700));
+        usage.use(other);
+        assertTrue(usage.intersects(700, 700));
+        usage.beginFrame();
+        usage.use(other);
+        usage.use(other);
+        assertFalse(usage.intersects(12345, 12345));
+        usage.beginFrame(); // No draw or animation requests this frame.
+        usage.beginFrame();
+        usage.use(first);
+        assertFalse(usage.intersects(700, 700));
+    }
+
+    @Test
     void combinesOnlyTheSectionsSubmittedSinceTheLastFrameBoundary() {
         var usage = new AtlasCellUsage();
         var scratch = usage.beginSection();

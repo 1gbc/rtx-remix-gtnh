@@ -1,6 +1,7 @@
 package com.nvidia.rtxremix.gtnh.terrain;
 
 import com.nvidia.rtxremix.HardcodedVertex;
+import com.nvidia.rtxremix.MeshInfoSurfaceTriangles;
 import com.nvidia.rtxremix.InstanceInfoBlendEXT;
 import com.nvidia.rtxremix.RemixAPI;
 import com.nvidia.rtxremix.core.ChunkManager;
@@ -723,7 +724,8 @@ public final class TerrainScene {
         if (source.emission() == null && (layer == Layer.MACHINE || layer == Layer.CUTOUT || layer == Layer.DECAL)) {
             TerrainFaceLayers.collectLamps(vertices, count, atlas.pbr, section, meshLights);
         }
-        atlas.animations.collectCells(vertices, count, atlasCells);
+        atlas.animations.collectCells(vertices, count, atlasCells,
+                (source.meshFlags() & MeshInfoSurfaceTriangles.TEXCOORD_BOUNDS) != 0);
         return new MeshUploader.WrittenSurface(count,
                 atlas.material(group == DrawGroup.CLEAR_CUTOUT ? Layer.CUTOUT : layer, source.emission(), dye,
                         group != DrawGroup.CLEAR_CUTOUT && source.subsurface()), source.meshFlags());

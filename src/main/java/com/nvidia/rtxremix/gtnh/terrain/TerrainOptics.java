@@ -71,6 +71,8 @@ public final class TerrainOptics {
         }
     }
 
+    // TerrainScene.releaseAtlas drops this generation, including CTM and pane edge UVs.
+    final CeleritasTranslucentCapture.GlassSprites sprites = new CeleritasTranslucentCapture.GlassSprites();
     private final TranslucentMaterialRegistry registry;
     private final Block ic2GlassBlock;
     private final Block gtMachineBlock;

@@ -121,6 +121,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private final SceneCamera skyCamera = new SceneCamera();
     private SceneCamera horizonCamera = camera;
     private final PresentInfo present = new PresentInfo();
+    final RocketTexturePreload rocketTextures = new RocketTexturePreload();
     private final Runnable presentCall;
     private final NativePresentTiming presentTiming;
     private FramePathStats pathStats = Boolean.getBoolean("rtxremix.gtnh.frameStats") ? new FramePathStats() : null;
@@ -2467,6 +2468,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 () -> { if (worldEntities != null) worldEntities.releaseTextures(); });
     }
     @Override public void resetTerrainState() {
+        rocketTextures.reset();
         distantScene.reset();
         if (distantWaterMask != null) distantWaterMask.invalidateCache();
         terrain.resetHostState();

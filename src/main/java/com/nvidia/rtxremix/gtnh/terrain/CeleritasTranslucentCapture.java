@@ -11,11 +11,11 @@ import org.joml.Vector3f;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.BitSet;
-import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
 
 /** Separates native physical surfaces from the translucent geometry still drawn by Celeritas. */
 public final class CeleritasTranslucentCapture {
@@ -51,7 +51,12 @@ public final class CeleritasTranslucentCapture {
             TerrainScene.Layer.CHISEL_STAINED_GLASS_PANE,
             TerrainScene.Layer.HOST_CUTOUT, TerrainScene.Layer.MACHINE, TerrainScene.Layer.GRASS_BLOCK
     };
-    private static final int HOST_CUTOUT = Arrays.asList(PROFILES).indexOf(TerrainScene.Layer.HOST_CUTOUT);
+    // Zero means unclassified. Keep PROFILES as the stable output order.
+    private static final byte[] TAGS = new byte[TerrainScene.Layer.values().length];
+    static {
+        for (int i = 0; i < PROFILES.length; i++) TAGS[PROFILES[i].ordinal()] = (byte) (i + 1);
+    }
+    private static final int HOST_CUTOUT = TAGS[TerrainScene.Layer.HOST_CUTOUT.ordinal()] - 1;
 
     public record Input(TerrainVertexFormat format, ByteBuffer vertices, int buildTime,
             CeleritasTranslucentProvenance.SectionSnapshot provenance, boolean requireProvenance) {
@@ -135,42 +140,25 @@ public final class CeleritasTranslucentCapture {
 
     private static List<TerrainScene.RawSurface> captureOpaque(TerrainScene.RawSurface opaque, TerrainOptics optics,
             boolean clearGlass, BlockAt blockAt, MetaAt metaAt, Block machines, int present) {
-        var cube = (present & 1) != 0 && clearGlass && Blocks.glass != null
-                ? GlassSprite.sides(optics.glassLayer(Blocks.glass, 0), Blocks.glass, 0, null) : null;
-        var pane = (present & 2) != 0 && clearGlass && Blocks.glass_pane != null
-                ? GlassSprite.sides(optics.glassLayer(Blocks.glass_pane, 0), Blocks.glass_pane, 0,
-                        ((BlockPane) Blocks.glass_pane).func_150097_e()) : null;
-        var alloyGlass = (present & 4) != 0 ? optics.ic2GlassBlock() : null;
-        var alloy = alloyGlass == null ? null : clearGlass
-                ? GlassSprite.sides(optics.glassLayer(alloyGlass, 0), alloyGlass, 0, null)
-                : new GlassSprite(TerrainScene.Layer.HOST_CUTOUT, List.of());
-        var enderioGlass = (present & 32) != 0 ? optics.enderioFusedQuartzBlock() : null;
-        var enderio = enderioGlass == null ? null : clearGlass
-                ? blockSprites(optics, enderioGlass)
-                : hostCutoutSprites(6);
-        var ae2Glass = (present & 64) != 0 ? optics.ae2QuartzGlassBlock() : null;
-        var ae2 = ae2Glass == null ? null : clearGlass
-                ? GlassSprite.sides(optics.glassLayer(ae2Glass, 0), ae2Glass, 0, null,
-                        ModGlassSprites.ae2FrameIcon(ae2Glass))
-                : new GlassSprite(TerrainScene.Layer.HOST_CUTOUT, List.of());
-        var ae2Lamp = (present & 128) != 0 ? optics.ae2QuartzLampBlock() : null;
-        var ae2LampSprite = ae2Lamp == null ? null : clearGlass
-                ? GlassSprite.sides(optics.glassLayer(ae2Lamp, 0), ae2Lamp, 0, null,
-                        ModGlassSprites.ae2FrameIcon(ae2Lamp))
-                : new GlassSprite(TerrainScene.Layer.HOST_CUTOUT, List.of());
-        boolean hasGlass = cube != null || pane != null || alloy != null || enderio != null
-                || ae2 != null || ae2LampSprite != null;
+        boolean hasGlass = (present & (1 | 2 | 4 | 32 | 64 | 128)) != 0;
         boolean hasOpaque = (present & (8 | 16)) != 0;
         if (!hasGlass && !hasOpaque) return List.of(opaque);
+        if (hasGlass) optics.sprites.beginCapture();
         GlassAt glassAt = !hasGlass ? null : (x, y, z) -> {
             var block = blockAt.at(x, y, z);
             if (block == null) return null;
-            if (cube != null && block == Blocks.glass) return cube;
-            if (pane != null && block == Blocks.glass_pane) return pane;
-            if (alloy != null && block == alloyGlass) return alloy;
-            if (enderio != null && block == enderioGlass) return enderio[metaAt.at(x, y, z) & 15];
-            if (ae2 != null && block == ae2Glass) return ae2;
-            if (ae2LampSprite != null && block == ae2Lamp) return ae2LampSprite;
+            if (block == Blocks.glass || block == Blocks.glass_pane) {
+                return clearGlass ? optics.sprites.lookup(block, 0, optics.glassLayer(block, 0)) : null;
+            }
+            if (block == optics.enderioFusedQuartzBlock()) {
+                int meta = metaAt.at(x, y, z) & 15;
+                if (meta >= 6) return null;
+                return clearGlass ? optics.sprites.lookup(block, meta, optics.glassLayer(block, meta)) : GlassSprites.HOST;
+            }
+            if (block == optics.ic2GlassBlock() || block == optics.ae2QuartzGlassBlock()
+                    || block == optics.ae2QuartzLampBlock()) {
+                return clearGlass ? optics.sprites.lookup(block, 0, optics.glassLayer(block, 0)) : GlassSprites.HOST;
+            }
             return null;
         };
         OpaqueAt opaqueAt = !hasOpaque ? null : (x, y, z) -> {
@@ -212,13 +200,16 @@ public final class CeleritasTranslucentCapture {
             }
             var checked = new BitSet(4096);
             var accepted = new BitSet(4096);
+            // Neighbourhoods overlap. Reuse successful live reads only during this
+            // synchronous capture, never on the snapshot shared with future builds.
+            var verified = provenance.newVerificationMask();
             BlockAt gatedBlockAt = (x, y, z) -> {
                 var entry = provenance.at(x, y, z);
                 if (entry == null || !entry.trusted()) return null;
                 int cell = x | (y << 4) | (z << 8);
                 if (!checked.get(cell)) {
                     accepted.set(cell, entry.matches(blockAt.at(x, y, z), metaAt.at(x, y, z))
-                            && provenance.matchesNeighborhood(x, y, z, blockAt, metaAt));
+                            && provenance.matchesNeighborhood(x, y, z, blockAt, metaAt, verified));
                     checked.set(cell);
                 }
                 return accepted.get(cell) ? entry.block() : null;
@@ -258,108 +249,68 @@ public final class CeleritasTranslucentCapture {
 
     private static GlassAt glassSprites(BlockAt blockAt, MetaAt metaAt, TerrainOptics optics,
             BlockAt liveNeighbors, MetaAt liveMetas, boolean waterEnabled) {
-        var cubes = Blocks.stained_glass == null ? null : new GlassSprite[16];
-        var pane = Blocks.stained_glass_pane;
-        var panes = pane == null ? null : new GlassSprite[16];
-        var ice = Blocks.ice == null ? null : GlassSprite.sides(optics.glassLayer(Blocks.ice, 0), Blocks.ice, 0, null);
-        if (cubes != null || panes != null) {
-            for (int meta = 0; meta < 16; meta++) {
-                if (cubes != null) {
-                    cubes[meta] = GlassSprite.sides(optics.glassLayer(Blocks.stained_glass, meta), Blocks.stained_glass, meta, null);
-                }
-                if (panes != null) {
-                    panes[meta] = GlassSprite.sides(optics.glassLayer(pane, meta), pane, meta, pane.func_150104_b(meta));
-                }
-            }
-        }
-        var bwTieredBlock = optics.bwTieredBlock();
-        var bwTiered = bwTieredBlock == null ? null : blockSprites(optics, bwTieredBlock);
-        var bwExtraBlock = optics.bwExtraBlock();
-        var bwExtra = bwExtraBlock == null ? null : blockSprites(optics, bwExtraBlock);
-        var gtGlass1Block = optics.gtGlass1Block();
-        var gtGlass1 = gtGlass1Block == null ? null : blockSprites(optics, gtGlass1Block);
-        var gtTintedBlock = optics.gtTintedGlassBlock();
-        var gtTinted = gtTintedBlock == null ? null : blockSprites(optics, gtTintedBlock);
-        var ggAntimatterBlock = optics.ggAntimatterGlassBlock();
-        var ggAntimatter = ggAntimatterBlock == null ? null
-                : GlassSprite.sides(optics.glassLayer(ggAntimatterBlock, 0), ggAntimatterBlock, 0, null);
-        var bloodStainedBlock = optics.bloodStainedGlassBlock();
-        var bloodStained = bloodStainedBlock == null ? null
-                : GlassSprite.sides(optics.glassLayer(bloodStainedBlock, 0), bloodStainedBlock, 0, null);
-        var botaniaManaBlock = optics.botaniaManaGlassBlock();
-        var botaniaMana = botaniaManaBlock == null ? null
-                : GlassSprite.sides(optics.glassLayer(botaniaManaBlock, 0), botaniaManaBlock, 0, null);
-        var botaniaElfBlock = optics.botaniaElfGlassBlock();
-        var botaniaElf = botaniaElfBlock == null ? null
-                : GlassSprite.sides(optics.glassLayer(botaniaElfBlock, 0), botaniaElfBlock, 0, null);
-        var botaniaBifrostBlock = optics.botaniaBifrostGlassBlock();
-        var botaniaBifrost = botaniaBifrostBlock == null ? null
-                : GlassSprite.sides(optics.glassLayer(botaniaBifrostBlock, 0), botaniaBifrostBlock, 0, null);
-        var thaumcraftBlock = optics.thaumcraftCosmeticOpaqueBlock();
-        var thaumcraftWarded = thaumcraftBlock == null ? null
-                : GlassSprite.sides(optics.glassLayer(thaumcraftBlock, 2), thaumcraftBlock, 2, null);
-        var tectechQuantumBlock = optics.tectechQuantumGlassBlock();
-        var tectechQuantum = tectechQuantumBlock == null ? null
-                : GlassSprite.sides(optics.glassLayer(tectechQuantumBlock, 0), tectechQuantumBlock, 0, null);
-        var tectechGodforgeBlock = optics.tectechGodforgeGlassBlock();
-        var tectechGodforge = tectechGodforgeBlock == null ? null
-                : GlassSprite.sides(optics.glassLayer(tectechGodforgeBlock, 0), tectechGodforgeBlock, 0, null);
-        var futureBlock = optics.futureGlassBlock();
-        var future = futureBlock == null ? null : blockSprites(optics, futureBlock);
-        var ztonesBlock = optics.ztonesGlassBlock();
-        var ztones = ztonesBlock == null ? null : blockSprites(optics, ztonesBlock);
-        var tinkersBlock = optics.tinkersStainedGlassBlock();
-        var tinkers = tinkersBlock == null ? null : blockSprites(optics, tinkersBlock);
-        var tinkersPaneBlock = optics.tinkersStainedPaneBlock();
-        var tinkersPanes = tinkersPaneBlock == null ? null : blockSprites(optics, tinkersPaneBlock);
-        var chisel = new HashMap<Block, GlassSprite[]>();
-        var oilBlock = optics.oilBlock();
-        var oil = liveNeighbors != null && oilBlock != null
-                ? GlassSprite.sides(optics.modFluidLayer(oilBlock), oilBlock, 0, null) : null;
+        optics.sprites.beginCapture();
         return (x, y, z) -> {
             var block = blockAt.at(x, y, z);
-            if (block == null) return null;
-            if (cubes != null && block == Blocks.stained_glass) return cubes[metaAt.at(x, y, z) & 15];
-            if (panes != null && block == pane) return panes[metaAt.at(x, y, z) & 15];
-            if (ice != null && block == Blocks.ice) return ice;
-            if (bwTiered != null && block == bwTieredBlock) return bwTiered[metaAt.at(x, y, z) & 15];
-            if (bwExtra != null && block == bwExtraBlock) return bwExtra[metaAt.at(x, y, z) & 15];
-            if (gtGlass1 != null && block == gtGlass1Block) return gtGlass1[metaAt.at(x, y, z) & 15];
-            if (gtTinted != null && block == gtTintedBlock) return gtTinted[metaAt.at(x, y, z) & 15];
-            if (ggAntimatter != null && block == ggAntimatterBlock) return (metaAt.at(x, y, z) & 15) == 0 ? ggAntimatter : null;
-            if (bloodStained != null && block == bloodStainedBlock) return bloodStained;
-            if (botaniaMana != null && block == botaniaManaBlock) return botaniaMana;
-            if (botaniaElf != null && block == botaniaElfBlock) return botaniaElf;
-            if (botaniaBifrost != null && block == botaniaBifrostBlock) return botaniaBifrost;
-            if (thaumcraftWarded != null && block == thaumcraftBlock) return (metaAt.at(x, y, z) & 15) == 2 ? thaumcraftWarded : null;
-            if (tectechQuantum != null && block == tectechQuantumBlock) return tectechQuantum;
-            if (tectechGodforge != null && block == tectechGodforgeBlock) return tectechGodforge;
-            if (future != null && block == futureBlock) return future[metaAt.at(x, y, z) & 15];
-            if (ztones != null && block == ztonesBlock) return ztones[metaAt.at(x, y, z) & 15];
-            if (tinkers != null && block == tinkersBlock) return tinkers[metaAt.at(x, y, z) & 15];
-            if (tinkersPanes != null && block == tinkersPaneBlock) return tinkersPanes[metaAt.at(x, y, z) & 15];
-            if (optics.isChiselGlass(block)) {
-                return chisel.computeIfAbsent(block, key -> blockSprites(optics, key))[metaAt.at(x, y, z) & 15];
+            if (block == null || optics.isVanillaWater(block)) return null;
+            if (block == optics.oilBlock()) {
+                if (liveNeighbors == null || optics.touchesUnsupportedVanillaWater(liveNeighbors, liveMetas,
+                        waterEnabled, x, y, z)) return null;
+                return optics.sprites.lookup(block, 0, optics.modFluidLayer(block));
             }
-            if (oil != null && block == oilBlock
-                    && !optics.touchesUnsupportedVanillaWater(liveNeighbors, liveMetas, waterEnabled, x, y, z)) return oil;
-            return null;
+            int meta = metaAt.at(x, y, z) & 15;
+            var layer = optics.glassLayer(block, meta);
+            if (layer == null || !layer.isGlass()) return null;
+            // These renderers use metadata zero for their texture even if the block stores state.
+            int variant = switch (layer) {
+                case ICE, BLOOD_STAINED_GLASS, BOTANIA_MANA_GLASS, BOTANIA_ELF_GLASS, BOTANIA_BIFROST_GLASS,
+                        TECTECH_QUANTUM_GLASS, TECTECH_GODFORGE_GLASS -> 0;
+                default -> meta;
+            };
+            return optics.sprites.lookup(block, variant, layer);
         };
     }
 
-    private static GlassSprite[] blockSprites(TerrainOptics optics, Block block) {
-        var sprites = new GlassSprite[16];
-        for (int meta = 0; meta < sprites.length; meta++) {
-            sprites[meta] = GlassSprite.sides(optics.glassLayer(block, meta), block, meta, null);
-        }
-        return sprites;
-    }
+    /** Render-thread sprite facts only. World, face provenance and neighbour checks remain per capture. */
+    static final class GlassSprites {
+        static final GlassSprite HOST = new GlassSprite(TerrainScene.Layer.HOST_CUTOUT, List.of());
+        private final IdentityHashMap<Block, Variant[]> variants = new IdentityHashMap<>();
+        private long capture;
 
-    private static GlassSprite[] hostCutoutSprites(int validCount) {
-        var sprites = new GlassSprite[16];
-        var host = new GlassSprite(TerrainScene.Layer.HOST_CUTOUT, List.of());
-        for (int meta = 0; meta < validCount; meta++) sprites[meta] = host;
-        return sprites;
+        private static final class Variant {
+            long checked;
+            SpriteBounds base;
+            GlassSprite sprite;
+        }
+
+        void beginCapture() { capture++; }
+
+        GlassSprite lookup(Block block, int meta, TerrainScene.Layer layer) {
+            if (layer == null) return null;
+            if (layer == TerrainScene.Layer.HOST_CUTOUT) return HOST;
+            var entries = variants.computeIfAbsent(block, ignored -> new Variant[16]);
+            var known = entries[meta];
+            if (known != null && known.checked == capture) return known.sprite;
+            // Resource packs can move the base icon even before optics are rebuilt.
+            var first = block.getIcon(0, meta);
+            var base = SpriteBounds.of(first);
+            if (known != null && Objects.equals(known.base, base) && known.sprite.layer() == layer) {
+                known.checked = capture;
+                return known.sprite;
+            }
+            var edge = switch (layer) {
+                case CLEAR_GLASS_PANE -> ((BlockPane) block).func_150097_e();
+                case STAINED_GLASS_PANE -> Blocks.stained_glass_pane.func_150104_b(meta);
+                default -> null;
+            };
+            var frame = layer == TerrainScene.Layer.AE2_QUARTZ_GLASS ? ModGlassSprites.ae2FrameIcon(block) : null;
+            var updated = new Variant();
+            updated.sprite = GlassSprite.sides(layer, block, meta, first, edge, frame);
+            updated.base = base;
+            updated.checked = capture;
+            entries[meta] = updated;
+            return updated.sprite;
+        }
     }
 
     static List<TerrainScene.RawSurface> capture(Input input, SpriteBounds still, SpriteBounds flowing, WaterAt waterAt) {
@@ -485,12 +436,10 @@ public final class CeleritasTranslucentCapture {
                     }
                 }
             }
-            for (int profile = 0; profile < PROFILES.length; profile++) {
-                if (PROFILES[profile] != layer) continue;
-                profiles[quad] = (byte) (profile + 1);
-                counts[profile]++;
-                break;
-            }
+            if (layer == null) continue;
+            byte tag = TAGS[layer.ordinal()];
+            profiles[quad] = tag;
+            if (tag != 0) counts[tag - 1]++;
         }
 
         // A missing face can leave the ray inside an open medium. Keep all faces of that block in the host layer.
@@ -506,27 +455,40 @@ public final class CeleritasTranslucentCapture {
             }
         }
 
-        var surfaces = new ArrayList<TerrainScene.RawSurface>(PROFILES.length + 1);
-        var filtered = new ByteBuffer[PROFILES.length];
+        // Uniform sections can borrow the original slice until TerrainScene.copySurfaces.
+        int first = profiles[0] - 1;
+        if (first >= 0 && counts[first] == profiles.length) {
+            return List.of(new TerrainScene.RawSurface(format, PROFILES[first], bytes));
+        }
         int fallbackQuads = profiles.length;
+        int materialCount = 0;
+        for (int count : counts) {
+            if (count > 0) materialCount++;
+            fallbackQuads -= count;
+        }
+        if (materialCount == 0) {
+            return fallbackLayer == null ? List.of() : List.of(new TerrainScene.RawSurface(format, fallbackLayer, bytes));
+        }
+        var surfaces = new ArrayList<TerrainScene.RawSurface>(materialCount + 1);
+        var filtered = new ByteBuffer[PROFILES.length];
         for (int profile = 0; profile < PROFILES.length; profile++) {
             if (counts[profile] == 0) continue;
-            fallbackQuads -= counts[profile];
             filtered[profile] = ByteBuffer.allocate(counts[profile] * quadBytes);
             surfaces.add(TerrainScene.RawSurface.owned(format, PROFILES[profile], filtered[profile]));
-        }
-        if (fallbackLayer != null && fallbackQuads == profiles.length) {
-            return List.of(new TerrainScene.RawSurface(format, fallbackLayer, bytes));
         }
         ByteBuffer fallback = fallbackLayer != null && fallbackQuads > 0 ? ByteBuffer.allocate(fallbackQuads * quadBytes) : null;
         if (fallback != null) {
             surfaces.add(TerrainScene.RawSurface.owned(format, fallbackLayer, fallback));
         }
-        for (int quad = 0; quad < profiles.length; quad++) {
-            var output = profiles[quad] == 0 ? fallback : filtered[profiles[quad] - 1];
+        for (int start = 0, end; start < profiles.length; start = end) {
+            byte tag = profiles[start];
+            end = start + 1;
+            while (end < profiles.length && profiles[end] == tag) end++;
+            var output = tag == 0 ? fallback : filtered[tag - 1];
             if (output == null) continue;
             int write = output.position();
-            output.put(write, bytes, quad * quadBytes, quadBytes).position(write + quadBytes);
+            int length = (end - start) * quadBytes;
+            output.put(write, bytes, start * quadBytes, length).position(write + length);
         }
         for (var surface : surfaces) surface.vertices().flip();
         return surfaces;
@@ -567,17 +529,12 @@ public final class CeleritasTranslucentCapture {
             this(layer, edge == null ? List.of(face) : List.of(face, edge), null);
         }
 
-        static GlassSprite sides(TerrainScene.Layer layer, Block block, int meta, IIcon edge) {
-            return sides(layer, block, meta, edge, null);
-        }
-
-        static GlassSprite sides(TerrainScene.Layer layer, Block block, int meta, IIcon edge, IIcon framePassthrough) {
-            if (layer == null) return null;
-            if (layer == TerrainScene.Layer.HOST_CUTOUT) return new GlassSprite(layer, List.of());
+        static GlassSprite sides(TerrainScene.Layer layer, Block block, int meta, IIcon first, IIcon edge,
+                IIcon framePassthrough) {
             var baseIcons = new ArrayList<IIcon>(7);
             var bounds = new LinkedHashSet<SpriteBounds>();
             for (int side = 0; side < 6; side++) {
-                var icon = block.getIcon(side, meta);
+                var icon = side == 0 ? first : block.getIcon(side, meta);
                 if (icon != null) baseIcons.add(icon);
             }
             if (edge != null) baseIcons.add(edge);

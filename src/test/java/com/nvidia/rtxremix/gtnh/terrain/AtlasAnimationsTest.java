@@ -1,15 +1,34 @@
 package com.nvidia.rtxremix.gtnh.terrain;
 
+import com.nvidia.rtxremix.HardcodedVertex;
 import com.nvidia.rtxremix.TextureFormat;
 import org.junit.jupiter.api.Test;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class AtlasAnimationsTest {
+    @Test
+    void repeatedStaticFacesCannotActivateAnUnrelatedAnimatedCell() {
+        var animations = new AtlasAnimations(info -> {}, ByteBuffer::allocate, buffer -> {});
+        animations.bind(1, 42L, 128, 128, TextureFormat.RGBA8_UNORM, null);
+        var vertices = ByteBuffer.allocate(8 * HardcodedVertex.STRIDE);
+        for (int i = 0; i < 8; i++) {
+            int p = i * HardcodedVertex.STRIDE;
+            if (i >= 4) {
+                vertices.putFloat(p + 24, .75f).putFloat(p + 28, .75f);
+                vertices.putInt(p + 40, HardcodedVertex.packHalf2x16(.25f, .25f));
+            }
+        }
+        var cells = new BitSet();
+        animations.collectCells(vertices, 8, cells, true);
+        assertEquals(BitSet.valueOf(new long[]{1}), cells);
+    }
+
     @Test
     void halfSizeFrameUsesTheInitialAtlasFilterIncludingTransparentTexels() {
         var patches = new ArrayList<Integer>();

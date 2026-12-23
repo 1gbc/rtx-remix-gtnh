@@ -667,14 +667,13 @@ final class BlockLights {
             // Locals do not consume area slots. Skip their prefix on every subsequent pass.
             for (int quota = 1; quota <= LIGHTS_PER_CELL && selected.size() < limit; quota *= 2) {
                 for (int i = first; i < ordinary.size() && selected.size() < limit; i++) {
-                    var source = ordinary.get(i).source();
-                    long cell = packCell(source.x() >> 5, source.y() >> 5, source.z() >> 5);
-                    counts.admit(cell, quota, selected, source);
+                    counts.admit(ordinary.get(i), quota, selected);
                 }
             }
             // Backfill dense corridors in the original nearest-first order.
             for (int i = first; i < ordinary.size() && selected.size() < limit; i++) {
-                selected.add(ordinary.get(i).source());
+                var candidate = ordinary.get(i);
+                if (candidate.cell != 0) selected.add(candidate.source());
             }
         }
 
@@ -810,6 +809,7 @@ final class BlockLights {
     static final class Candidate {
         private Source source;
         private double distance;
+        private int cell;
 
         Candidate(Source source, double distance) {
             this.source = source;
@@ -824,10 +824,11 @@ final class BlockLights {
     private record PlaneGroup(Emitter type, int orientation, int plane, int level, int sizeBits,
                               int redBits, int greenBits, int blueBits) {}
 
-    /** Reusable open-addressing long -> int table avoiding boxed Cell/Integer churn during light selection. */
+    /** Stable indices let later quota passes reuse the first cell lookup, even after rehashing. */
     private static final class CellCounts {
         private long[] keys = new long[64];
         private int[] values = new int[64];
+        private byte[] admitted = new byte[64];
         private int size;
 
         void clear() {
@@ -837,22 +838,30 @@ final class BlockLights {
             }
         }
 
-        // Dense rooms quickly saturate. Check the primitive cell before hashing a full lamp payload.
-        void admit(long key, int quota, HashSet<Source> selected, Source source) {
+        void admit(Candidate candidate, int quota, HashSet<Source> selected) {
+            if (quota == 1) {
+                var source = candidate.source();
+                candidate.cell = index(packCell(source.x() >> 5, source.y() >> 5, source.z() >> 5));
+            }
+            int cell = candidate.cell;
+            if (cell == 0 || admitted[cell] >= quota) return;
+            if (selected.add(candidate.source())) admitted[cell]++;
+            // Already counted or a duplicate. Neither needs to be hashed again.
+            candidate.cell = 0;
+        }
+
+        private int index(long key) {
             if (size * 2 >= keys.length) rehash();
             int mask = keys.length - 1;
             int slot = mix(key) & mask;
             while (values[slot] != 0) {
-                if (keys[slot] == key) {
-                    if (values[slot] < quota && selected.add(source)) values[slot]++;
-                    return;
-                }
+                if (keys[slot] == key) return values[slot];
                 slot = (slot + 1) & mask;
             }
-            if (!selected.add(source)) return;
             keys[slot] = key;
-            values[slot] = 1;
-            size++;
+            values[slot] = ++size;
+            admitted[size] = 0;
+            return size;
         }
 
         private void rehash() {
@@ -861,6 +870,7 @@ final class BlockLights {
             int newLen = oldKeys.length << 1;
             keys = new long[newLen];
             values = new int[newLen];
+            admitted = Arrays.copyOf(admitted, newLen);
             int mask = newLen - 1;
             for (int i = 0; i < oldKeys.length; i++) {
                 int v = oldValues[i];

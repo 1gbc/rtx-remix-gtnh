@@ -61,6 +61,27 @@ class CeleritasTranslucentCaptureTest {
     }
 
     @Test
+    void singleMaterialBorrowsOnlyTheInputWindowUntilTheSectionTakesOwnership() {
+        var format = TerrainVertexFormat.VANILLA_LIKE;
+        int quadBytes = 4 * format.stride;
+        var vertices = ByteBuffer.allocateDirect(quadBytes * 4).order(ByteOrder.LITTLE_ENDIAN);
+        vertices.position(quadBytes);
+        quad(vertices, format, 2, 0.25f, 0.25f);
+        quad(vertices, format, 3, 0.25f, 0.25f);
+        vertices.flip().position(quadBytes);
+        var surfaces = CeleritasTranslucentCapture.capture(new CeleritasTranslucentCapture.Input(format, vertices),
+                STILL, FLOWING, (x, y, z) -> TerrainScene.Layer.WATER_COLD, true);
+
+        assertEquals(1, surfaces.size());
+        var water = surfaces.get(0);
+        assertEquals(TerrainScene.Layer.WATER_COLD, water.layer());
+        assertFalse(water.owned());
+        assertTrue(water.vertices().isDirect());
+        assertEquals(quadBytes, vertices.position());
+        assertEquals(vertices, water.vertices());
+    }
+
+    @Test
     void deferredWaterKeepsEveryUnclassifiedQuadForHostOcclusion() {
         var format = TerrainVertexFormat.VANILLA_LIKE;
         int quadBytes = 4 * format.stride;
@@ -413,6 +434,67 @@ class CeleritasTranslucentCaptureTest {
             assertEquals(List.of(TerrainScene.Layer.WATER, TerrainScene.Layer.BW_BOROSILICATE_GLASS),
                     noFallback.stream().map(TerrainScene.RawSurface::layer).toList());
         }
+    }
+
+    @Test
+    void repeatedSectionsReuseOnlyTheRequestedGlassVariantUntilTheAtlasChanges() {
+        var reads = new int[16];
+        var icon = new IIcon[] {new ProvenanceTestIcon(FLOWING)};
+        var glass = new Block(Material.glass) {
+            @Override public IIcon getIcon(int side, int meta) {
+                reads[meta]++;
+                return icon[0];
+            }
+        };
+        var format = TerrainVertexFormat.VANILLA_LIKE;
+        var vertices = ByteBuffer.allocate(4 * format.stride).order(ByteOrder.LITTLE_ENDIAN);
+        quad(vertices, format, 3, .5f, .5f);
+        var input = new CeleritasTranslucentCapture.Input(format, vertices.flip());
+        var optics = new TerrainOptics(TranslucentMaterialRegistry.defaults(), null, glass, null);
+        for (int i = 0; i < 3; i++) {
+            var surfaces = CeleritasTranslucentCapture.capture(input, false, true, true, optics,
+                    null, null, (x, y, z) -> glass, (x, y, z) -> 0, (x, y, z) -> null);
+            assertEquals(TerrainScene.Layer.BW_BOROSILICATE_GLASS, surfaces.get(0).layer());
+        }
+        assertEquals(8, reads[0], "six sides once, then only the base icon per capture");
+        assertEquals(0, reads[1], "unused variants must not be resolved");
+        icon[0] = new ProvenanceTestIcon(STILL);
+        var replaced = CeleritasTranslucentCapture.capture(input, false, true, true, optics,
+                null, null, (x, y, z) -> glass, (x, y, z) -> 0, (x, y, z) -> null);
+        assertEquals(TerrainScene.Layer.TRANSLUCENT_FALLBACK, replaced.get(0).layer());
+        var restitched = new TerrainOptics(TranslucentMaterialRegistry.defaults(), null, glass, null);
+        var changed = CeleritasTranslucentCapture.capture(input, false, true, true, restitched,
+                null, null, (x, y, z) -> glass, (x, y, z) -> 0, (x, y, z) -> null);
+        assertEquals(TerrainScene.Layer.TRANSLUCENT_FALLBACK, changed.get(0).layer());
+    }
+
+    @Test
+    void adjoiningGlassFacesShareLiveNeighbourChecksOnlyWithinOneCapture() {
+        var glass = new ProvenanceTestBlock(Material.glass, FLOWING);
+        var air = new ProvenanceTestBlock(Material.air, STILL);
+        var optics = new TerrainOptics(TranslucentMaterialRegistry.defaults(), null, glass, null);
+        CeleritasTranslucentCapture.BlockAt blocks = (x, y, z) ->
+                (x == 3 || x == 4) && y == 0 && z == 4 ? glass : air;
+        var builder = CeleritasTranslucentProvenance.SectionSnapshot.builder();
+        var faces = new CeleritasTranslucentFaces.Builder();
+        var format = TerrainVertexFormat.COMPACT;
+        var vertices = ByteBuffer.allocate(8 * format.stride).order(ByteOrder.LITTLE_ENDIAN);
+        for (int x = 3; x <= 4; x++) {
+            builder.recordPass1Draw(x, 0, 4, glass, 0, false, glass, 0, false);
+            faces.record(0, (x - 3) * 4, x, 0, 4, FLOWING);
+            quad(vertices, format, x, .5f, .5f);
+        }
+        builder.captureNeighborhood(blocks, (x, y, z) -> 0);
+        var input = new CeleritasTranslucentCapture.Input(format, vertices.flip(), 7,
+                builder.build(7, faces.build(8)), true);
+        var reads = new int[1];
+        var stable = CeleritasTranslucentCapture.capture(input, false, true, true, optics,
+                null, null, blocks, (x, y, z) -> { reads[0]++; return 0; }, (x, y, z) -> null);
+        assertEquals(TerrainScene.Layer.BW_BOROSILICATE_GLASS, stable.get(0).layer());
+        assertEquals(4 * 3 * 3 + 2, reads[0], "overlapping neighbours plus both emitter checks");
+        var changed = CeleritasTranslucentCapture.capture(input, false, true, true, optics,
+                null, null, blocks, (x, y, z) -> x == 3 && y == -1 && z == 4 ? 1 : 0, (x, y, z) -> null);
+        assertEquals(TerrainScene.Layer.TRANSLUCENT_FALLBACK, changed.get(0).layer());
     }
 
     @Test

@@ -13,8 +13,9 @@ final class AtlasCellUsage {
     private static final Section EMPTY = target -> {};
     // Prefer bulk OR unless each indexed write saves at least a cache line of mask reads.
     private static final int WORDS_PER_INDEX = 8;
-    private final ArrayList<Section> pending = new ArrayList<>();
+    private final ArrayList<Section> sections = new ArrayList<>();
     private final BitSet inUse = new BitSet();
+    private int submitted, merged;
     private BitSet scratch;
 
     BitSet beginSection() {
@@ -49,18 +50,35 @@ final class AtlasCellUsage {
     }
 
     void beginFrame() {
-        pending.clear();
-        inUse.clear();
+        if (submitted < sections.size()) {
+            sections.subList(submitted, sections.size()).clear();
+            if (submitted < merged) invalidate();
+        }
+        submitted = 0;
     }
 
     void use(Section cells) {
-        if (cells != EMPTY) pending.add(cells);
+        if (cells == EMPTY) return;
+        // Each snapshot is immutable. The same resident sequence can keep its union even
+        // as the camera moves. A replaced snapshot invalidates the affected prefix.
+        if (submitted == sections.size()) sections.add(cells);
+        else if (sections.get(submitted) != cells) {
+            if (submitted < merged) invalidate();
+            sections.set(submitted, cells);
+        }
+        submitted++;
+    }
+
+    private void invalidate() {
+        merged = 0;
+        inUse.clear();
     }
 
     boolean intersects(int first, int last) {
-        if (!pending.isEmpty()) {
-            for (int i = 0; i < pending.size(); i++) pending.get(i).addTo(inUse);
-            pending.clear();
+        if (submitted < merged) invalidate();
+        while (merged < submitted) {
+            sections.get(merged).addTo(inUse);
+            merged++;
         }
         if (first == last) return inUse.get(first);
         int used = inUse.nextSetBit(first);

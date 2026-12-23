@@ -24,6 +24,31 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class BlockLightsTest {
     @Test
+    void denseAreaPassesKeepTheirOrderAcrossTableGrowthAndHashSelectedLightsOnce() {
+        var candidates = new ArrayList<BlockLights.Candidate>();
+        var expected = new HashSet<BlockLights.Source>();
+        for (int cell = 0; cell < 80; cell++) {
+            for (int i = 0; i < 16; i++) {
+                var c = light((cell - 40) * 32 + i, 64, -1, 10000 + cell * 16 + i);
+                candidates.add(c);
+                // Quotas 1 and 2 fill every cell, then 45 pairs and a single fit in the budget.
+                if (i < 2 || cell < 45 && i < 4 || cell == 45 && i == 2) expected.add(c.source());
+            }
+        }
+        var selected = new HashSet<BlockLights.Source>() {
+            int attempts;
+
+            @Override public boolean add(BlockLights.Source light) {
+                attempts++;
+                return super.add(light);
+            }
+        };
+        BlockLights.chooseLights(candidates, selected, 251);
+        assertEquals(expected, selected);
+        assertEquals(selected.size(), selected.attempts);
+    }
+
+    @Test
     void largeLightBatchRefinesRoundedDistanceTiesBeforeApplyingCellQuotas() {
         var nearest = light(63, 70, 0, 10000.00001);
         var farther = light(-1, 70, 0, 10000.00002);

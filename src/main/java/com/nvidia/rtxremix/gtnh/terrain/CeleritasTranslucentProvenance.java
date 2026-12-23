@@ -4,6 +4,7 @@ import com.nvidia.rtxremix.gtnh.client.RemixClient;
 import net.minecraft.block.Block;
 import net.minecraft.world.IBlockAccess;
 
+import java.util.BitSet;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -82,9 +83,13 @@ public final class CeleritasTranslucentProvenance {
             return entry != null && entry.matches(liveBlock, liveMeta);
         }
 
+        BitSet newVerificationMask() {
+            return new BitSet(neighborhood == null ? 0 : neighborhood.blocks.length);
+        }
+
         boolean matchesNeighborhood(int x, int y, int z, CeleritasTranslucentCapture.BlockAt blockAt,
-                CeleritasTranslucentCapture.MetaAt metaAt) {
-            return neighborhood != null && neighborhood.matches(x, y, z, blockAt, metaAt);
+                CeleritasTranslucentCapture.MetaAt metaAt, BitSet verified) {
+            return neighborhood != null && neighborhood.matches(x, y, z, blockAt, metaAt, verified);
         }
 
         public static SectionSnapshotBuilder builder() {
@@ -168,14 +173,16 @@ public final class CeleritasTranslucentProvenance {
         }
 
         boolean matches(int x, int y, int z, CeleritasTranslucentCapture.BlockAt blockAt,
-                CeleritasTranslucentCapture.MetaAt metaAt) {
+                CeleritasTranslucentCapture.MetaAt metaAt, BitSet verified) {
             for (int nz = z - 1; nz <= z + 1; nz++) {
                 for (int ny = y - 1; ny <= y + 1; ny++) {
                     for (int nx = x - 1; nx <= x + 1; nx++) {
                         int index = index(nx, ny, nz);
+                        if (verified.get(index)) continue;
                         var block = blocks[index];
                         if (block == null || block != blockAt.at(nx, ny, nz)
                                 || metadata[index] != metaAt.at(nx, ny, nz)) return false;
+                        verified.set(index);
                     }
                 }
             }

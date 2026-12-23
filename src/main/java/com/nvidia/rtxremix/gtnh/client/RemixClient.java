@@ -860,6 +860,8 @@ public final class RemixClient {
             if (shadersActive() || mc.gameSettings.anaglyph) {
                 LOG.info("RTX Remix paused because a shader pack or anaglyph mode was enabled.");
                 disable();
+            } else if (wantsTerrain()) {
+                session.rocketTextures.tick(mc);
             }
         } catch (RuntimeException | LinkageError error) {
             fail(error);

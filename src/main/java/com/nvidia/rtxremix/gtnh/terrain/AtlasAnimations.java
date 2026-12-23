@@ -139,15 +139,24 @@ final class AtlasAnimations {
         return new TileFingerprint(width, height, h1, h2);
     }
 
-    void collectCells(ByteBuffer vertices, int count, BitSet cells) {
+    void collectCells(ByteBuffer vertices, int count, BitSet cells, boolean tiled) {
+        int last = -1;
         for (int vertex = 0; vertex < count; vertex++) {
             int offset = vertex * HardcodedVertex.STRIDE;
+            // Extended UVs can point into a different sprite. Only static quads were
+            // extended, so they never need a patch from the animation uploader.
+            if (tiled && (vertex & 3) == 0 && vertices.getInt(offset + 40) != 0) {
+                vertex += 3;
+                continue;
+            }
             float u = vertices.getFloat(offset + 24);
             float v = vertices.getFloat(offset + 28);
             if (u >= 0 && u <= 1 && v >= 0 && v <= 1) {
                 int x = Math.min(width - 1, (int) (u * width)) / CELL;
                 int y = Math.min(height - 1, (int) (v * height)) / CELL;
-                cells.set(y * columns + x);
+                int cell = y * columns + x;
+                if (cell != last) cells.set(cell);
+                last = cell;
             }
         }
     }

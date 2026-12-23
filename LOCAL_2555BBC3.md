@@ -94,3 +94,10 @@ Forge 1.7.10 的宿主仍画未覆盖几何、部分透明材质和 HUD。只有
 - **Upstream Reference / Reference Files** NVIDIA rtx-remix-minecraft `bf4d8711020e01953bed13fa0eb13122ae79190e` 的 `BlockMeshBuilder`、`DirectQuadWriter`、`HardcodedVertex` 和 `remix_c.h`。C API 0.19.0 只在表面显式声明 `TEXCOORD_BOUNDS` 时读取顶点中的图集边界。
 - **Porting Strategy / Required Differences** B。GTNH 的同一网格允许普通面与重复面共存。仅在实际合并时标记表面，按材质拆分时保留标记，通过 MeshUploader 原样传入桥接层。普通四边形保留双零边界，其他上传者默认无标记。
 - **Tests** 旧实现将三组表面的标记全部传为零，修复后按普通、合并、普通顺序传出 0、1、0。366 项 JVM 测试及 reobfJar 通过。隔离副本使用 2555bbc3、2560×1440、视距 16，确认道路、建筑饰带和人行道恢复原有纹理，合并保持启用。未改 Runtime 或资源包。
+
+## 玻璃、动画与首次转向
+
+- **Upstream Reference / Reference Files** 沿用上表的 NVIDIA rtx-remix-minecraft `bf4d8711020e01953bed13fa0eb13122ae79190e`。核对 renderer-core 下的 texture/BlockTextureManager.buildSprites、entity/EntityTextureSource.loadTexture、light/RetainedLightRegistry.touch 和 draw，以及 1.21.1 的 MinecraftEntityTextureSource.loadTexture。另查 GalaxySpace 1.1.144.4-GTNH 的 ClientProxy、RenderRocket，Galacticraft 3.4.41-GTNH 的 AsteroidsModuleClient、RenderTier3Rocket.renderSpaceship 和 MC 1.7.10 的 TextureManager.loadTexture、SimpleTexture.loadTexture、TextureUtil.uploadTexture。
+- **Porting Strategy / Required Differences** B/C。按实际用到的方块和元数据收集连接纹理，每次捕获复核基础图标，重建图集时随 TerrainOptics 清空。相邻面的邻居校验只在单次捕获内复用。相同区段快照序列可复用动画格子的并集，静态平铺坐标不参与动画上传。光源筛选复用分区索引，保留距离排序、配额和原生灯生命周期。
+- **GTNH 特有适配** E。首次转向时，两个模组在宿主绘制阶段同步解码火箭 PNG，早于 Remix 读取实体材质。只为已加载的对应实体逐张后台解码，注册仍在渲染线程，带元数据的纹理和后续重载沿用游戏原流程。升级模组后需核对注册类与资源路径。
+- **Tests** 374 项 JVM 测试和 reobfJar 通过。RTX 4070 Ti 在上节同一副本和画质下对照 `9d8d3d8`，两次均启用 JFR。静止 55.5 → 64.1、首次转向 39.9 → 46.9、移动并转向 49.1 → 52.2、街景 50.5 → 47.2 FPS。转向最长帧 281.7 → 50.1 ms。仅为短测，街景有回退，未达稳定 100 FPS。道路和饰带无串图，日志仍有 Et Futurum 调用 Angelica 薄玻璃接口的兼容警告。本轮未做 RTX 5070、额外离屏测试或交叉审查。
